@@ -17,6 +17,7 @@ const QUESTIONS = [
 ] as const;
 type Key = (typeof QUESTIONS)[number]['key'];
 type Answers = Record<Key, string>;
+const NARROW = '(max-width: 520px)';
 const BLANK: Answers = { forward: '', blockers: '', control: '', nextAction: '' };
 
 export function CheckInView() {
@@ -38,9 +39,26 @@ export function CheckInView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [week, savedKey]);
 
+  // On a phone the 52-week grid would push the form off the first screen, so it folds away.
+  const [narrow, setNarrow] = useState(() => typeof window !== 'undefined' && window.matchMedia?.(NARROW).matches === true);
+  useEffect(() => {
+    const query = window.matchMedia?.(NARROW);
+    if (!query) return;
+    const onChange = () => setNarrow(query.matches);
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
+
   const isOpen = week <= openThrough;
   const empty = QUESTIONS.every((q) => answers[q.key].trim() === '');
-  const stalled = new Set(goalsWithoutProgress(data.goals, week).map((g) => g.id));
+  // A goal is only flagged for a week in which one of its milestones fell due and is still open.
+  const weekFrom = weekStart2027(week);
+  const weekTo = weekEnd2027(week);
+  const stalled = new Set(
+    goalsWithoutProgress(data.goals, week)
+      .filter((g) => g.milestones.some((m) => !m.done && m.date !== '' && m.date >= weekFrom && m.date <= weekTo))
+      .map((g) => g.id),
+  );
   const active = data.goals.filter((g) => !g.archived && !g.achieved);
   const changed = saved
     ? QUESTIONS.some((q) => answers[q.key].trim() !== saved[q.key])
@@ -62,6 +80,26 @@ export function CheckInView() {
     });
   };
 
+  const weekStrip = (
+    <div className="week-strip" role="group" aria-label="Weeks of 2027">
+      {Array.from({ length: WEEKS_IN_2027 }, (_, i) => i + 1).map((w) => {
+        const classes = ['week-cell'];
+        if (doneWeeks.has(w)) classes.push('is-done');
+        if (w === currentWeek) classes.push('is-current');
+        if (w > openThrough) classes.push('is-future');
+        return (
+          <button
+            key={w} type="button" className={classes.join(' ')} aria-pressed={w === week}
+            aria-label={`Week ${w}, ${formatShort(weekStart2027(w))} to ${formatShort(weekEnd2027(w))}${doneWeeks.has(w) ? ', checked in' : ''}${w === currentWeek ? ', this week' : ''}${w > openThrough ? ', not started yet' : ''}`}
+            onClick={() => setWeek(w)}
+          >
+            {w}
+          </button>
+        );
+      })}
+    </div>
+  );
+
   return (
     <section aria-labelledby="ci-h">
       <div className="view-head">
@@ -82,23 +120,12 @@ export function CheckInView() {
         </p>
       )}
 
-      <div className="week-strip" role="group" aria-label="Weeks of 2027">
-        {Array.from({ length: WEEKS_IN_2027 }, (_, i) => i + 1).map((w) => {
-          const classes = ['week-cell'];
-          if (doneWeeks.has(w)) classes.push('is-done');
-          if (w === currentWeek) classes.push('is-current');
-          if (w > openThrough) classes.push('is-future');
-          return (
-            <button
-              key={w} type="button" className={classes.join(' ')} aria-pressed={w === week}
-              aria-label={`Week ${w}, ${formatShort(weekStart2027(w))} to ${formatShort(weekEnd2027(w))}${doneWeeks.has(w) ? ', checked in' : ''}${w === currentWeek ? ', this week' : ''}${w > openThrough ? ', not started yet' : ''}`}
-              onClick={() => setWeek(w)}
-            >
-              {w}
-            </button>
-          );
-        })}
-      </div>
+      {narrow ? (
+        <details className="weeks-all">
+          <summary>All {WEEKS_IN_2027} weeks</summary>
+          {weekStrip}
+        </details>
+      ) : weekStrip}
 
       <div className="checkin-layout">
         <form className="card stack" onSubmit={onSubmit}>
@@ -128,6 +155,7 @@ export function CheckInView() {
             </div>
           ))}
 
+          {isOpen && empty && !saved && <p className="help">Answer at least one question to check in.</p>}
           <div className="form-actions">
             {saved && (
               <button type="button" className="button button-danger-quiet" onClick={() => setConfirmRemove(true)}>Remove this check-in</button>
@@ -140,7 +168,6 @@ export function CheckInView() {
               <IconCheck /> {saved ? 'Update check-in' : `Check in (+${POINTS.checkIn})`}
             </button>
           </div>
-          {isOpen && empty && !saved && <p className="help">Answer at least one question to check in.</p>}
         </form>
 
         <aside className="stack">
@@ -152,8 +179,8 @@ export function CheckInView() {
               <>
                 <p className="muted small">
                   {stalled.size === 0
-                    ? 'Every active goal had a milestone ticked off this week.'
-                    : `${stalled.size} of ${active.length} had no milestone ticked off between ${formatShort(weekStart2027(week))} and ${formatShort(weekEnd2027(week))}.`}
+                    ? `No milestone that fell due between ${formatShort(weekFrom)} and ${formatShort(weekTo)} is still open.`
+                    : `${stalled.size} of ${active.length} had a milestone due between ${formatShort(weekFrom)} and ${formatShort(weekTo)} and nothing ticked off that week.`}
                 </p>
                 <ul className="plain-list standing">
                   {active.map((g) => {
@@ -162,10 +189,12 @@ export function CheckInView() {
                     return (
                       <li key={g.id}>
                         <button type="button" className="link-button" onClick={() => open({ kind: 'goal-detail', id: g.id })}>{g.title}</button>
-                        {stalled.has(g.id) && <span className="tag tag-flag">No progress this week</span>}
+                        {stalled.has(g.id)
+                          ? <span className="tag tag-flag">No progress this week</span>
+                          : next?.date ? <span className="tag">Next due {formatShort(next.date)}</span> : null}
                         <span className="muted small">
                           {doneCount}/{g.milestones.length} milestones
-                          {next ? ` · next: ${next.title || 'untitled milestone'}${next.date ? ` (${formatShort(next.date)})` : ''}` : ' · no open milestone'}
+                          {next ? ` · next: ${next.title || 'untitled milestone'}${next.date && stalled.has(g.id) ? ` (${formatShort(next.date)})` : ''}` : ' · no open milestone'}
                         </span>
                       </li>
                     );
