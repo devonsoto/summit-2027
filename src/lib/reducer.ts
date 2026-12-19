@@ -33,7 +33,7 @@ export type Action =
   | { type: 'checkin/save'; checkIn: CheckIn }
   | { type: 'checkin/delete'; week: number }
   | { type: 'settings/update'; patch: Partial<Settings> }
-  | { type: 'data/replace'; data: AppData };
+  | { type: 'data/replace'; data: AppData; expect?: AppData };
 
 export function initialState(data: AppData): State {
   return { data, celebration: null, campReached: null };
@@ -193,6 +193,8 @@ function apply(state: State, action: Action): State {
       return { ...state, data: { ...data, settings: { ...data.settings, ...action.patch } } };
 
     case 'data/replace':
+      // Sync passes `expect` (the plan it compared against): if the plan has changed since, the replacement is dropped.
+      if (action.expect !== undefined && action.expect !== data) return state;
       // Imported or reset data never triggers a celebration.
       return { ...state, data: action.data };
   }

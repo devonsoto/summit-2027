@@ -202,3 +202,19 @@ describe('check-ins, settings and replace', () => {
     expect(JSON.stringify(before)).toBe(snapshot);
   });
 });
+
+describe('data/replace with expect (used by sync)', () => {
+  it('replaces the plan only if it is still the one that was compared', () => {
+    const before = initialState(emptyData());
+    const incoming = { ...emptyData(), goals: [makeGoal({ id: 'from-sync' })] };
+    // Nothing happened in between: the replacement is made.
+    expect(reducer(before, { type: 'data/replace', data: incoming, expect: before.data }).data).toBe(incoming);
+    // The user added a goal first: the replacement is dropped and the goal survives.
+    const edited = reducer(before, { type: 'goal/add', goal: makeGoal({ id: 'typed-first' }) });
+    const after = reducer(edited, { type: 'data/replace', data: incoming, expect: before.data });
+    expect(after).toBe(edited);
+    expect(after.data.goals.map((g) => g.id)).toEqual(['typed-first']);
+    // Without expect (import, reset, a choice in a dialog) it always replaces, as before.
+    expect(reducer(edited, { type: 'data/replace', data: incoming }).data).toBe(incoming);
+  });
+});
