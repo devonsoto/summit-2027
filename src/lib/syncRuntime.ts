@@ -34,6 +34,30 @@ export function createRuntime(config: SyncConfig, onAuth: (event: AuthChangeEven
   client.auth.onAuthStateChange(onAuth);
   return {
     client,
-    createEngine: (deps) => new SyncEngine({ ...deps, remote: supabaseRemote(client, deps.userId) }),
+    createEngine: (deps) =>
+      new SyncEngine({
+        ...deps,
+        remote: supabaseRemote(client, deps.userId),
+        checkSession: () => checkSession(client, deps.userId),
+        wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      }),
   };
+}
+
+/**
+ * Asks the auth server who this session belongs to. 'invalid' when it says the session is no
+ * good or belongs to someone else; 'unknown' when it could not be asked.
+ */
+export async function checkSession(client: Pick<SupabaseClient, 'auth'>, userId: string): Promise<'ok' | 'invalid' | 'unknown'> {
+  try {
+    const { data, error } = await client.auth.getUser();
+    if (error) {
+      const status = (error as { status?: unknown }).status;
+      const unreachable = error.name === 'AuthRetryableFetchError' || status === 0 || status === undefined || (typeof status === 'number' && status >= 500);
+      return unreachable ? 'unknown' : 'invalid';
+    }
+    return data.user?.id === userId ? 'ok' : 'invalid';
+  } catch {
+    return 'unknown';
+  }
 }

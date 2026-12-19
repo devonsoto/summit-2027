@@ -5,7 +5,8 @@ import type { AppData } from '../types';
 import { STORAGE_KEY, parseAppData } from './storage';
 import type { StorageLike } from './storage';
 import { MAX_BACKUPS, PUSH_DEBOUNCE_MS, RETRY_MS, SYNC_BACKUPS_KEY, SYNC_META_KEY, addBackup, fingerprint, noteLocalChange, readBackups, readMeta, writeMeta } from './sync';
-import { SyncEngine } from './syncEngine';
+import { CONFIRM_DELETED_MS, MAX_UNSTAMPED_WRITES, SyncEngine } from './syncEngine';
+import { checkSession } from './syncRuntime';
 import type { EngineState } from './syncEngine';
 import { supabaseRemote } from './syncRemote';
 import { makeGoal, makeRace } from './testdata';
@@ -46,6 +47,8 @@ class FakeServer {
   trigger = true;
   /** The next write is applied, but its reply is lost on the way back. */
   loseNextResponse = false;
+  /** This many reads come back with no rows although the row exists (what a rejected session looks like). */
+  emptyReads = 0;
   /** The body of every insert, as sent. */
   inserts: Record<string, unknown>[] = [];
   private tick = 0;
@@ -87,6 +90,10 @@ class FakeServer {
         if (op !== 'select') {
           server.beforeNextWrite?.();
           server.beforeNextWrite = null;
+        }
+        if (op === 'select' && server.emptyReads > 0) {
+          server.emptyReads -= 1;
+          return { data: single ? null : [], error: null, status: 200, statusText: 'OK' };
         }
         if (op === 'select') {
           const found = visible.filter(matches).map((r) => JSON.parse(JSON.stringify(r)) as Row);
@@ -168,6 +175,10 @@ function device(server: FakeServer, initial: AppData = emptyData(), userId = USE
     engine: null as unknown as SyncEngine,
     /** True: behave like the app, where an automatic replacement is only requested and confirmed later. */
     pendingApply: false,
+    /** What the auth server says about the session when asked. */
+    session: 'ok' as 'ok' | 'invalid' | 'unknown',
+    sessionChecks: 0,
+    waits: [] as number[],
     requested: [] as { next: AppData; expected: AppData }[],
     /** An edit made in the app: the plan changes, the provider notes it, the engine is told. */
     edit(next: AppData) {
@@ -221,6 +232,13 @@ function device(server: FakeServer, initial: AppData = emptyData(), userId = USE
       isOnline: () => dev.online,
       now: () => `now-${++clock}`,
       onState: (state) => dev.states.push(state),
+      checkSession: async () => {
+        dev.sessionChecks += 1;
+        return dev.session;
+      },
+      wait: async (ms) => {
+        dev.waits.push(ms);
+      },
     });
   dev.engine = make();
   return dev;
@@ -815,7 +833,7 @@ describe('delete synced copy', () => {
     server.log = [];
     await b.engine.sync();
     expect(server.rows.size).toBe(0);
-    expect(server.log).toEqual(['select']);
+    expect(server.log).toEqual(['select', 'select']); // looked twice before believing it
     expect(b.data).toEqual(planA());
     expect(b.state).toMatchObject({ phase: 'ended', problem: 'deleted', pending: false });
     expect(b.state.message).toMatch(/deleted from another device/);
@@ -1252,5 +1270,171 @@ describe('an automatic pull is only recorded once the app has really replaced th
     expect(a.state.conflict?.reason).toBe('both-changed');
     expect(server.rows.get(USER)?.updated_at).toBe(stamp);
     expect(parseAppData(server.rows.get(USER)?.data)).toEqual({ ok: true, data: planB() });
+  });
+});
+
+describe('a synced copy that shares nothing with the plan on a clean device', () => {
+  it('copy deleted on one device and started afresh from another: a third, clean device keeps its plan as a backup when it follows', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    const c = device(server);
+    await a.engine.start();
+    await c.engine.start();
+    c.edit(withGoal(c.data, 'only-c-has-this-now'));
+    await afterDebounce();
+    await a.engine.sync();
+    await a.engine.deleteRemote(); // the user deletes the synced copy on A
+    const b = device(server, planB()); // and signs in on a device with a different plan
+    await b.engine.start();
+    // C never saw the copy missing: to it this is just a changed copy, and it has no changes of its own.
+    await c.engine.sync();
+    expect(c.data).toEqual(planB());
+    expect(c.backups).toHaveLength(1);
+    expect(c.backup).toMatchObject({ source: 'device', reason: 'unrelated' });
+    expect(c.backup?.data.goals.map((g) => g.id)).toEqual(['a', 'only-c-has-this-now']);
+  });
+
+  it('an ordinary newer version (some goals kept) is followed without a backup', async () => {
+    const server = new FakeServer();
+    const a = device(server, withGoal(planA(), 'second'));
+    const c = device(server);
+    await a.engine.start();
+    await c.engine.start();
+    a.edit({ ...a.data, goals: a.data.goals.slice(1) }); // one goal deleted on A
+    await afterDebounce();
+    await c.engine.sync();
+    expect(c.data.goals.map((g) => g.id)).toEqual(['second']);
+    expect(c.backups).toEqual([]);
+  });
+});
+
+describe('N1: recognising its own upload never switches off ask-first mode', () => {
+  it('lost upload of P, plan then lost, new plan Q, Resume: Q is NOT uploaded over P; the user is asked', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    await a.engine.start();
+    // Upload of P = planA + p: it lands, the reply does not.
+    server.loseNextResponse = true;
+    a.edit(withGoal(a.data, 'p'));
+    await afterDebounce();
+    const stampP = server.rows.get(USER)?.updated_at;
+    const stored = parseAppData(server.rows.get(USER)?.data);
+    expect(stored.ok && stored.data.goals.map((g) => g.id)).toEqual(['a', 'p']);
+    // The stored plan becomes unreadable; the user makes a new plan Q during the hold and presses Resume.
+    a.engine.stop();
+    a.data = emptyData();
+    const q = withGoal(emptyData(), 'q');
+    a.change(q);
+    writeMeta(a.storage, { ...a.meta, hold: null, ask: 'unreadable' });
+    await a.restart();
+    expect(a.state.phase).toBe('conflict');
+    expect(a.state.conflict?.reason).toBe('local-unreadable');
+    expect(server.rows.get(USER)?.updated_at).toBe(stampP);
+    expect(a.meta.ask).toBe('unreadable');
+    // Either answer leaves the other plan in the backups.
+    expect(await a.engine.resolveConflict('device')).toBe(true);
+    expect(a.backup?.data.goals.map((g) => g.id)).toEqual(['a', 'p']);
+    expect(parseAppData(server.rows.get(USER)?.data)).toEqual({ ok: true, data: q });
+  });
+});
+
+describe('N3: "deleted elsewhere" is only concluded after checking the sign-in and looking twice', () => {
+  it('one empty read with the row intact does not end sync', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    await a.engine.start();
+    server.emptyReads = 1;
+    server.log = [];
+    await a.engine.sync();
+    expect(a.state.phase).toBe('idle');
+    expect(a.sessionChecks).toBe(1);
+    expect(a.waits).toEqual([CONFIRM_DELETED_MS]);
+    expect(server.log).toEqual(['select', 'select', 'select']); // empty, the second look, then the rule on what is there
+    expect(server.rows.size).toBe(1);
+    expect(a.meta.lastSyncedRemoteUpdatedAt).toBe(server.rows.get(USER)?.updated_at);
+  });
+
+  it('a rejected session is a sync error, not "deleted": nothing ends, nothing is reset', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    await a.engine.start();
+    const stamp = a.meta.lastSyncedRemoteUpdatedAt;
+    server.emptyReads = 99; // every read is empty, as with a session the database does not accept
+    a.session = 'invalid';
+    await a.engine.sync();
+    expect(a.state).toMatchObject({ phase: 'error', problem: 'auth' });
+    expect(a.state.message).toMatch(/sign-in could not be confirmed/);
+    expect(a.meta.lastSyncedRemoteUpdatedAt).toBe(stamp);
+    expect(a.data).toEqual(planA());
+    expect(server.rows.size).toBe(1);
+  });
+
+  it('when the session cannot be checked (offline) it waits and tries again later', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    await a.engine.start();
+    server.emptyReads = 1;
+    a.session = 'unknown';
+    await a.engine.sync();
+    expect(a.state.phase).toBe('offline');
+    a.session = 'ok';
+    await vi.advanceTimersByTimeAsync(RETRY_MS);
+    expect(a.state.phase).toBe('idle');
+  });
+
+  it('a copy that really is gone ends sync, after both checks', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    await a.engine.start();
+    server.rows.clear();
+    await a.engine.sync();
+    expect(a.state).toMatchObject({ phase: 'ended', problem: 'deleted' });
+    expect(a.sessionChecks).toBe(1);
+    expect(a.waits).toEqual([CONFIRM_DELETED_MS]);
+  });
+
+  it('checkSession reads the auth server\'s answer', async () => {
+    const client = (result: unknown) => ({ auth: { getUser: async () => result } }) as unknown as Parameters<typeof checkSession>[0];
+    expect(await checkSession(client({ data: { user: { id: USER } }, error: null }), USER)).toBe('ok');
+    expect(await checkSession(client({ data: { user: { id: 'someone-else' } }, error: null }), USER)).toBe('invalid');
+    expect(await checkSession(client({ data: { user: null }, error: { name: 'AuthApiError', status: 403, message: 'bad jwt' } }), USER)).toBe('invalid');
+    expect(await checkSession(client({ data: { user: null }, error: { name: 'AuthRetryableFetchError', status: 0, message: 'Failed to fetch' } }), USER)).toBe('unknown');
+    const throwing = { auth: { getUser: async () => { throw new Error('boom'); } } } as unknown as Parameters<typeof checkSession>[0];
+    expect(await checkSession(throwing, USER)).toBe('unknown');
+  });
+});
+
+describe('after an upload that did not move updated_at, sync backs off and then stops writing', () => {
+  it('a few backed-off retries, then nothing until "Sync now"; edits and wake-ups do not write', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    await a.engine.start();
+    server.trigger = false;
+    server.log = [];
+    const writes = () => server.log.filter((op) => op === 'update').length;
+    a.edit(withGoal(a.data, 'g2'));
+    await afterDebounce();
+    expect(writes()).toBe(1);
+    // A wake-up and another edit in the meantime do not cause another write.
+    await a.engine.sync();
+    a.edit(withGoal(a.data, 'g3'));
+    await afterDebounce();
+    expect(writes()).toBe(1);
+    // The retries are spaced out and limited.
+    await vi.advanceTimersByTimeAsync(RETRY_MS);
+    expect(writes()).toBe(2);
+    await vi.advanceTimersByTimeAsync(RETRY_MS * 2);
+    expect(writes()).toBe(MAX_UNSTAMPED_WRITES);
+    expect(a.state.phase).toBe('error');
+    expect(a.state.message).toMatch(/stopped trying; press “Sync now”/);
+    await vi.advanceTimersByTimeAsync(RETRY_MS * 100);
+    await a.engine.sync();
+    expect(writes()).toBe(MAX_UNSTAMPED_WRITES);
+    // The user asks: one more attempt. Once the service stamps again, it is synced.
+    server.trigger = true;
+    await a.engine.syncNow();
+    expect(writes()).toBe(MAX_UNSTAMPED_WRITES + 1);
+    expect(a.state.phase).toBe('idle');
+    expect(a.data.goals.map((g) => g.id)).toEqual(['a', 'g2', 'g3']);
   });
 });

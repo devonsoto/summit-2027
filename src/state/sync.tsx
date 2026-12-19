@@ -4,9 +4,10 @@ import { parseAppData, parseJson, saveData } from '../lib/storage';
 import type { StorageLike } from '../lib/storage';
 import {
   STATUS_LABEL, SYNC_AUTH_KEY, UNREADABLE_PLAN_KEY, authLinkError, authMessage, deleteBackup, fingerprint, inspectStoredPlan,
-  markBackupExported, noteLocalChange, readBackups, readMeta, readSyncConfig, statusOf, urlHasAuthParams, writeMeta,
+  markBackupExported, noteLocalChange, readBackups, readMeta, readSyncConfig, readUnreadBackups, startupHold, statusOf,
+  unreadableCopyIsStale, urlHasAuthParams, writeMeta,
 } from '../lib/sync';
-import type { SyncBackup, SyncStatus } from '../lib/sync';
+import type { SyncBackup, SyncStatus, UnreadBackup } from '../lib/sync';
 import type { ConflictInfo, EngineState, SyncEngine } from '../lib/syncEngine';
 import { authStore, loadSyncRuntime } from '../lib/syncLoader';
 import type { AuthUser } from '../lib/syncLoader';
@@ -41,8 +42,13 @@ export interface Sync {
   deleteBackup: (id: string) => void;
   /** Call once a backup has been downloaded. */
   markBackupExported: (id: string) => void;
-  /** True when the plan stored on this device could not be read, so sync is waiting for the user. */
-  hold: boolean;
+  /** Backups on this device that this version of the app cannot read; kept untouched until the user deletes them. */
+  unreadBackups: UnreadBackup[];
+  /**
+   * Set when sync is waiting for the user: the plan stored on this device could not be read
+   * ('unreadable'), or was gone although this device had synced one ('missing').
+   */
+  hold: 'unreadable' | 'missing' | null;
   /** The unreadable text, for download, if it is still available. */
   unreadablePlan: () => string | null;
   /** The user has dealt with the unreadable plan: sync may run again, asking before it moves anything. */
@@ -97,10 +103,12 @@ function returnAddress(): string {
 
 /** Looked at once, before anything can overwrite it: can the plan stored on this device be read? */
 const storedAtStartup = config ? inspectStoredPlan(browserStorage(), parseJson) : ({ state: 'missing' } as const);
-if (storedAtStartup.state === 'unreadable') {
-  // Remembered on disk, so the hold outlives a reload even after the app has saved a new plan over the unreadable one.
+/** Unreadable, or gone although this device had synced a plan: either way sync waits for the user. */
+const holdAtStartup = config ? startupHold(browserStorage(), parseJson) : null;
+if (holdAtStartup !== null) {
+  // Remembered on disk, so the hold outlives a reload even after the app has saved a new plan.
   const storage = browserStorage();
-  writeMeta(storage, { ...readMeta(storage), hold: 'unreadable' });
+  writeMeta(storage, { ...readMeta(storage), hold: holdAtStartup });
 }
 
 const SyncContext = createContext<Sync | null>(null);
@@ -121,7 +129,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   const [conflictOpen, setConflictOpen] = useState(false);
   const [backupSeq, setBackupSeq] = useState(0);
   const [linkError, setLinkError] = useState(initialLinkError);
-  const [hold, setHold] = useState(() => config !== null && (storedAtStartup.state === 'unreadable' || readMeta(browserStorage()).hold !== null));
+  const [hold, setHold] = useState<'unreadable' | 'missing' | null>(() => (config === null ? null : holdAtStartup ?? readMeta(browserStorage()).hold));
   const [notice, setNotice] = useState<string | null>(null);
   const engineRef = useRef<SyncEngine | null>(null);
   /** True while this device's own "Delete synced copy" is running, which reports its own result. */
@@ -177,7 +185,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
 
   // One engine per signed-in account.
   useEffect(() => {
-    if (!runtime || userId === null || hold) return;
+    if (!runtime || userId === null || hold !== null) return;
     const engine = runtime.createEngine({
       userId,
       storage: browserStorage(),
@@ -245,6 +253,21 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     [backupSeq],
   );
 
+  const unreadBackups = useMemo(() => (config ? readUnreadBackups(browserStorage(), parseAppData) : []), [backupSeq]);
+
+  // Once a hold has been settled (resumed, synced, a readable plan stored again), the kept copy of the
+  // unreadable text has done its job.
+  const settled = engineState?.phase === 'idle' && hold === null;
+  useEffect(() => {
+    if (!settled) return;
+    const storage = browserStorage();
+    try {
+      if (storage?.getItem(UNREADABLE_PLAN_KEY) != null && unreadableCopyIsStale(storage, parseJson)) storage.removeItem(UNREADABLE_PLAN_KEY);
+    } catch {
+      // Left in place.
+    }
+  }, [settled, engineState?.lastCheckedAt]);
+
   // Sync ended by itself (the synced copy was deleted elsewhere): go back to local-only and say why.
   const ended = engineState?.phase === 'ended' ? engineState.message : null;
   useEffect(() => {
@@ -275,11 +298,12 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       restoring: restoring && !auth.known,
       loadFailed,
       engine: runtime ? engineState : null,
-      held: hold,
+      held: hold !== null,
     });
     let detail = engineState?.message ?? null;
     if (userId === null) detail = restoring && !auth.known && loadFailed ? 'Sync could not start because the device is offline. Your plan is saved on this device.' : null;
-    if (hold) detail = 'The plan saved on this device could not be read when the app started, so sync is paused to protect your synced copy.';
+    if (hold === 'unreadable') detail = 'The plan saved on this device could not be read when the app started, so sync is paused to protect your synced copy.';
+    if (hold === 'missing') detail = 'The plan saved on this device was missing when the app started, so sync is paused to protect your synced copy.';
 
     return {
       configured: config !== null,
@@ -316,8 +340,10 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         setBackupSeq((n) => n + 1);
         if (engineRef.current?.getState().problem === 'backups-full') void engineRef.current.sync();
       },
+      unreadBackups,
       hold,
       unreadablePlan: () => {
+        if (hold !== 'unreadable' && storedAtStartup.state !== 'unreadable') return null;
         try {
           return browserStorage()?.getItem(UNREADABLE_PLAN_KEY) ?? (storedAtStartup.state === 'unreadable' ? storedAtStartup.raw : null);
         } catch {
@@ -328,7 +354,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         const storage = browserStorage();
         // From here on sync runs, but until one sync has completed it asks before reconciling two differing plans.
         writeMeta(storage, { ...readMeta(storage), hold: null, ask: 'unreadable' });
-        setHold(false);
+        setHold(null);
       },
       notice,
       dismissNotice: () => setNotice(null),
@@ -408,13 +434,13 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         }),
 
       syncNow: () => {
-        void engineRef.current?.sync();
+        void engineRef.current?.syncNow();
       },
       prepare: () => {
         if (config) ensureRuntime().catch(() => undefined);
       },
     };
-  }, [auth.known, auth.recovery, backups, runtime, conflict, conflictOpen, engineState, ensureRuntime, linkError, loadFailed, restoring, user, userId, hold, notice]);
+  }, [auth.known, auth.recovery, backups, unreadBackups, runtime, conflict, conflictOpen, engineState, ensureRuntime, linkError, loadFailed, restoring, user, userId, hold, notice]);
 
   return <SyncContext.Provider value={sync}>{children}</SyncContext.Provider>;
 }

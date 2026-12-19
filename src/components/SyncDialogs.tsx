@@ -34,7 +34,7 @@ const EXPLANATION: Record<ConflictReason, string> = {
   'first-sync': 'This device already has a plan, and so does your account, and they are not the same. Nothing has been changed yet.',
   'both-changed': 'Your plan was changed on this device and on another device since they last synced. Nothing has been overwritten.',
   'device-differs': 'The plan on this device is not the one that was last synced, and this device has no record of you changing it here. Nothing has been changed; choose which one is right.',
-  'local-unreadable': 'The plan saved on this device could not be read earlier, and you have made a plan here since. It is different from your synced copy. Nothing has been changed yet.',
+  'local-unreadable': 'The plan saved on this device could not be read, or was missing, when the app started, and you have made a plan here since. It is different from your synced copy. Nothing has been changed yet.',
   'other-account': 'The plan on this device was synced by a different account. Nothing has been uploaded to this account and nothing here has been changed.',
 };
 

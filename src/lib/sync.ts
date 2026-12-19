@@ -1,3 +1,4 @@
+import { emptyData } from '../types';
 import type { AppData } from '../types';
 import type { StorageLike } from './storage';
 import type { EngineState } from './syncEngine';
@@ -18,6 +19,8 @@ export const SYNC_BACKUPS_KEY = 'summit-2027:sync:backups';
 export const SYNC_BACKUP_KEY = 'summit-2027:sync:backup';
 /** Where the app itself (storage.ts) keeps the raw text of a stored plan it could not read. */
 export const UNREADABLE_PLAN_KEY = 'summit-2027:data:unreadable';
+/** Raw text of a backup list this build could not read at all, copied here before the list is written again. */
+export const BACKUPS_RECOVERY_KEY = 'summit-2027:sync:backups:unreadable';
 export const PLAN_KEY = 'summit-2027:data';
 /** At most this many backups are kept. A full list is never trimmed silently: see addBackup. */
 export const MAX_BACKUPS = 10;
@@ -111,6 +114,19 @@ export function isEmptyData(data: AppData): boolean {
   return data.goals.length === 0 && data.races.length === 0 && data.checkIns.length === 0 && data.settings.birthday === null;
 }
 
+/**
+ * True when `incoming` contains none of the goals or races that `current` has. A newer version
+ * of the same plan almost always keeps some; a plan that keeps none is probably a different
+ * plan (for instance one uploaded afresh after the synced copy was deleted), so the device's
+ * plan is backed up before such a copy replaces it.
+ */
+export function sharesNothing(current: AppData, incoming: AppData): boolean {
+  const mine = [...current.goals.map((g) => `g:${g.id}`), ...current.races.map((r) => `r:${r.id}`)];
+  if (mine.length === 0) return false;
+  const theirs = new Set([...incoming.goals.map((g) => `g:${g.id}`), ...incoming.races.map((r) => `r:${r.id}`)]);
+  return !mine.some((id) => theirs.has(id));
+}
+
 export interface Counts {
   goals: number;
   races: number;
@@ -147,8 +163,11 @@ export interface SyncMeta {
   sentFingerprints: string[];
   /** When the plan was last changed on this device (ISO time), if it has been since sync was added. */
   localChangedAt: string | null;
-  /** 'unreadable': the stored plan could not be read at start-up; sync does not run until the user resumes it. */
-  hold: 'unreadable' | null;
+  /**
+   * Sync does not run until the user resumes it. 'unreadable': the stored plan could not be read at
+   * start-up. 'missing': this device had synced a plan, and the stored plan was gone at start-up.
+   */
+  hold: 'unreadable' | 'missing' | null;
   /** Set when sync resumes after a hold: differing copies are never reconciled automatically until one sync completes. */
   ask: 'unreadable' | null;
 }
@@ -185,7 +204,7 @@ export function parseMeta(text: string | null): SyncMeta {
       ? rec.sentFingerprints.filter((x): x is string => typeof x === 'string' && x !== '').slice(-MAX_SENT)
       : [],
     localChangedAt: strOrNull(rec.localChangedAt),
-    hold: rec.hold === 'unreadable' ? 'unreadable' : null,
+    hold: rec.hold === 'unreadable' || rec.hold === 'missing' ? rec.hold : null,
     ask: rec.ask === 'unreadable' ? 'unreadable' : null,
   };
 }
@@ -286,14 +305,39 @@ export function inspectStoredPlan(
   return parseText(text).ok ? { state: 'ok' } : { state: 'unreadable', raw: text };
 }
 
+/**
+ * Should sync be held at start-up? Yes when the stored plan cannot be read, and also when it is
+ * simply gone although the bookkeeping says this device had synced a plan with content: in both
+ * cases the app opens empty through no action of the user, and whatever is made next must not
+ * quietly replace the synced copy.
+ */
+export function startupHold(storage: StorageLike | null, parseText: (text: string) => { ok: boolean }): 'unreadable' | 'missing' | null {
+  const stored = inspectStoredPlan(storage, parseText);
+  if (stored.state === 'unreadable') return 'unreadable';
+  if (stored.state === 'ok') return null;
+  const meta = readMeta(storage);
+  const hadPlan = meta.lastSyncedRemoteUpdatedAt !== null && meta.syncedFingerprint !== fingerprint(emptyData());
+  return hadPlan ? 'missing' : null;
+}
+
+/**
+ * The kept copy of an unreadable plan may be removed once the matter is settled: no hold, no
+ * pending question, and a readable plan stored again.
+ */
+export function unreadableCopyIsStale(storage: StorageLike | null, parseText: (text: string) => { ok: boolean }): boolean {
+  const meta = readMeta(storage);
+  return meta.hold === null && meta.ask === null && inspectStoredPlan(storage, parseText).state === 'ok';
+}
+
 // ---------------------------------------------------------------- backups
 
 export type BackupSource = 'device' | 'synced';
 /**
  * Why a copy was set aside. 'conflict': it lost a "which version?" choice. 'emptied': an empty
  * synced copy replaced it. 'account': it belonged to another account's sign-in on this device.
+ * 'unrelated': a synced copy that shares none of its goals or races replaced it.
  */
-export type BackupReason = 'conflict' | 'emptied' | 'account';
+export type BackupReason = 'conflict' | 'emptied' | 'account' | 'unrelated';
 
 export interface SyncBackup {
   v: 1;
@@ -318,7 +362,7 @@ export type BackupAdded =
   /** 'full': MAX_BACKUPS unexported backups already. 'storage': the browser refused the write. Nothing was changed. */
   | { ok: false; reason: 'full' | 'storage' };
 
-function parseBackup(raw: unknown, parse: Parse, fallbackId: string): SyncBackup | null {
+function parseBackup(raw: unknown, parse: Parse, id: string): SyncBackup | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
   if (rec.v !== 1 || typeof rec.savedAt !== 'string') return null;
@@ -326,10 +370,10 @@ function parseBackup(raw: unknown, parse: Parse, fallbackId: string): SyncBackup
   if (!parsed.ok) return null;
   return {
     v: 1,
-    id: typeof rec.id === 'string' && rec.id !== '' ? rec.id.slice(0, 100) : fallbackId,
+    id,
     savedAt: rec.savedAt,
     source: rec.source === 'synced' ? 'synced' : 'device',
-    reason: rec.reason === 'emptied' ? 'emptied' : rec.reason === 'account' ? 'account' : 'conflict',
+    reason: rec.reason === 'emptied' || rec.reason === 'account' || rec.reason === 'unrelated' ? rec.reason : 'conflict',
     changedAt: strOrNull(rec.changedAt),
     exported: rec.exported === true,
     data: parsed.data,
@@ -337,85 +381,169 @@ function parseBackup(raw: unknown, parse: Parse, fallbackId: string): SyncBackup
 }
 
 /**
- * Every backup on this device, oldest first. `parse` is the app's own import validation, so a
- * damaged entry is left out rather than trusted. A backup from the old single slot is included.
+ * A stored backup this build cannot read (for instance one saved by a newer version of the app).
+ * It is kept exactly as stored and can be exported raw or deleted by the user, nothing else.
  */
-export function readBackups(storage: StorageLike | null, parse: Parse): SyncBackup[] {
-  if (!storage) return [];
-  const list: SyncBackup[] = [];
+export interface UnreadBackup {
+  id: string;
+  /** When it was set aside, if that much can be read. */
+  savedAt: string | null;
+  /** The entry exactly as stored. */
+  raw: unknown;
+}
+
+/** One stored entry: `raw` is always what is on disk; `backup` is its parsed form when this build can read it. */
+interface Entry {
+  id: string;
+  raw: unknown;
+  backup: SyncBackup | null;
+}
+
+interface Loaded {
+  entries: Entry[];
+  /** The old single-slot backup was read and is the first entry. */
+  legacyIncluded: boolean;
+  /** The list key holds text that is not a list at all. */
+  corrupt: string | null;
+}
+
+function loadEntries(storage: StorageLike, parse: Parse): Loaded {
+  const entries: Entry[] = [];
+  let legacyIncluded = false;
+  let corrupt: string | null = null;
   try {
     const legacy = storage.getItem(SYNC_BACKUP_KEY);
     if (legacy !== null) {
-      const one = parseBackup(JSON.parse(legacy), parse, 'legacy');
-      if (one) list.push(one);
+      const raw: unknown = JSON.parse(legacy);
+      const one = parseBackup(raw, parse, 'legacy');
+      // An old slot this build cannot read stays where it is, under its own key.
+      if (one) {
+        entries.push({ id: 'legacy', raw, backup: one });
+        legacyIncluded = true;
+      }
     }
   } catch {
-    // An unreadable old slot is ignored.
+    // An unreadable old slot is left alone.
   }
+  let text: string | null = null;
   try {
-    const text = storage.getItem(SYNC_BACKUPS_KEY);
-    const raw: unknown = text === null ? [] : JSON.parse(text);
-    if (Array.isArray(raw)) {
-      raw.forEach((item, index) => {
-        const one = parseBackup(item, parse, `b${index}`);
-        if (one && !list.some((b) => b.id === one.id)) list.push(one);
-      });
-    }
+    text = storage.getItem(SYNC_BACKUPS_KEY);
   } catch {
-    // An unreadable list is treated as empty; it is not overwritten until a new backup has to be saved.
+    text = null;
   }
-  return list;
+  if (text !== null) {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      raw = undefined;
+    }
+    if (Array.isArray(raw)) {
+      raw.forEach((item: unknown, index) => {
+        const own = typeof item === 'object' && item !== null && !Array.isArray(item) ? (item as Record<string, unknown>).id : undefined;
+        let id = typeof own === 'string' && own !== '' ? own.slice(0, 100) : `b${index}`;
+        while (entries.some((e) => e.id === id)) id += '+';
+        entries.push({ id, raw: item, backup: parseBackup(item, parse, id) });
+      });
+    } else {
+      corrupt = text;
+    }
+  }
+  return { entries, legacyIncluded, corrupt };
 }
 
-function writeBackups(storage: StorageLike, list: SyncBackup[]): boolean {
+/**
+ * Every backup this build can read, oldest first. `parse` is the app's own import validation.
+ * A backup from the old single slot is included. Entries it cannot read are listed by readUnreadBackups.
+ */
+export function readBackups(storage: StorageLike | null, parse: Parse): SyncBackup[] {
+  if (!storage) return [];
+  return loadEntries(storage, parse).entries.flatMap((e) => (e.backup ? [e.backup] : []));
+}
+
+/** Stored backups this build cannot read. They are never dropped or rewritten, only carried along. */
+export function readUnreadBackups(storage: StorageLike | null, parse: Parse): UnreadBackup[] {
+  if (!storage) return [];
+  return loadEntries(storage, parse).entries.flatMap((e) => {
+    if (e.backup) return [];
+    const savedAt = typeof e.raw === 'object' && e.raw !== null ? (e.raw as Record<string, unknown>).savedAt : undefined;
+    return [{ id: e.id, savedAt: typeof savedAt === 'string' ? savedAt.slice(0, 100) : null, raw: e.raw }];
+  });
+}
+
+/**
+ * Writes the list back. Entries this build could not read go back exactly as they were. Text that
+ * was not a list at all is first copied to a recovery key; if that copy cannot be made, nothing is written.
+ */
+function writeEntries(storage: StorageLike, loaded: Loaded, entries: Entry[]): boolean {
+  if (loaded.corrupt !== null) {
+    try {
+      let kept: unknown = [];
+      try {
+        kept = JSON.parse(storage.getItem(BACKUPS_RECOVERY_KEY) ?? '[]');
+      } catch {
+        kept = [];
+      }
+      const list = Array.isArray(kept) ? kept.filter((x): x is string => typeof x === 'string') : [];
+      if (!list.includes(loaded.corrupt)) list.push(loaded.corrupt);
+      storage.setItem(BACKUPS_RECOVERY_KEY, JSON.stringify(list));
+    } catch {
+      return false;
+    }
+  }
   try {
-    storage.setItem(SYNC_BACKUPS_KEY, JSON.stringify(list));
+    storage.setItem(SYNC_BACKUPS_KEY, JSON.stringify(entries.map((e) => (e.backup ? { ...e.backup, id: e.id } : e.raw))));
   } catch {
     return false;
   }
-  try {
-    storage.removeItem(SYNC_BACKUP_KEY); // the old slot now lives in the list
-  } catch {
-    // Left in place; readBackups de-duplicates by id.
+  if (loaded.legacyIncluded) {
+    try {
+      storage.removeItem(SYNC_BACKUP_KEY); // the old slot now lives in the list
+    } catch {
+      // Left in place; it is read again under the same id and written over itself.
+    }
   }
   return true;
 }
 
 /**
- * Sets a copy aside. Nothing that has not been exported is ever dropped to make room: when the
- * list is full of unexported backups the answer is 'full' and the caller must stop and ask.
- * A copy identical to one already kept is not stored twice.
+ * Sets a copy aside. Room is only ever made by dropping the oldest backup the user has already
+ * exported; when the list is full of anything else the answer is 'full' and the caller must stop
+ * and ask. A copy identical to one already kept is not stored twice.
  */
 export function addBackup(storage: StorageLike | null, parse: Parse, backup: NewBackup): BackupAdded {
   if (!storage) return { ok: false, reason: 'storage' };
-  let list = readBackups(storage, parse);
+  const loaded = loadEntries(storage, parse);
+  let entries = loaded.entries;
   const print = fingerprint(backup.data);
-  const same = list.find((b) => fingerprint(b.data) === print);
+  const same = entries.find((e) => e.backup && fingerprint(e.backup.data) === print);
   if (same) return { ok: true, id: same.id };
-  while (list.length >= MAX_BACKUPS) {
-    const droppable = list.find((b) => b.exported);
+  while (entries.length >= MAX_BACKUPS) {
+    const droppable = entries.find((e) => e.backup?.exported === true);
     if (!droppable) return { ok: false, reason: 'full' };
-    list = list.filter((b) => b !== droppable);
+    entries = entries.filter((e) => e !== droppable);
   }
   let id = `${backup.savedAt}-${print}`;
-  while (list.some((b) => b.id === id)) id += '+';
-  list.push({ ...backup, v: 1, id, exported: false });
-  return writeBackups(storage, list) ? { ok: true, id } : { ok: false, reason: 'storage' };
+  while (entries.some((e) => e.id === id)) id += '+';
+  const added: SyncBackup = { ...backup, v: 1, id, exported: false };
+  entries = [...entries, { id, raw: added, backup: added }];
+  return writeEntries(storage, loaded, entries) ? { ok: true, id } : { ok: false, reason: 'storage' };
 }
 
-/** Removes one backup. Only ever called from the user's own confirmed "Delete". */
+/** Removes one backup (readable or not). Only ever called from the user's own confirmed "Delete". */
 export function deleteBackup(storage: StorageLike | null, parse: Parse, id: string): boolean {
   if (!storage) return false;
-  const list = readBackups(storage, parse);
-  if (!list.some((b) => b.id === id)) return false;
-  return writeBackups(storage, list.filter((b) => b.id !== id));
+  const loaded = loadEntries(storage, parse);
+  if (!loaded.entries.some((e) => e.id === id)) return false;
+  return writeEntries(storage, loaded, loaded.entries.filter((e) => e.id !== id));
 }
 
 export function markBackupExported(storage: StorageLike | null, parse: Parse, id: string): boolean {
   if (!storage) return false;
-  const list = readBackups(storage, parse);
-  if (!list.some((b) => b.id === id)) return false;
-  return writeBackups(storage, list.map((b) => (b.id === id ? { ...b, exported: true } : b)));
+  const loaded = loadEntries(storage, parse);
+  if (!loaded.entries.some((e) => e.id === id && e.backup)) return false;
+  const entries = loaded.entries.map((e) => (e.id === id && e.backup ? { ...e, backup: { ...e.backup, exported: true } } : e));
+  return writeEntries(storage, loaded, entries);
 }
 
 // ---------------------------------------------------------------- the conflict rule

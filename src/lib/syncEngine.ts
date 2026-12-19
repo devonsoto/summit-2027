@@ -3,7 +3,7 @@ import { emptyData } from '../types';
 import type { ParseResult, StorageLike } from './storage';
 import {
   MAX_BACKUPS, PUSH_DEBOUNCE_MS, RETRY_MS, addBackup, belongsToAnotherAccount, countsOf, decideSync, emptyMeta, fingerprint,
-  isEmptyData, localState, metaForUser, noteLocalChange, noteSending, noteSynced, readMeta, writeMeta,
+  isEmptyData, localState, metaForUser, noteLocalChange, noteSending, noteSynced, readMeta, sharesNothing, writeMeta,
 } from './sync';
 import type { ConflictReason, Counts, FailureKind, NewBackup, RemoteFacts, SyncFailure, SyncMeta } from './sync';
 import type { RemoteRow, RemoteStore, Removed } from './syncRemote';
@@ -67,7 +67,19 @@ export interface EngineDeps {
   onState(state: EngineState): void;
   setTimer?: (fn: () => void, ms: number) => Timer;
   clearTimer?: (timer: Timer) => void;
+  /**
+   * Is the sign-in still good? Asked before concluding that the synced copy was deleted, because
+   * a rejected session also reads as "no row". 'unknown' when the answer could not be had (offline).
+   */
+  checkSession?: () => Promise<'ok' | 'invalid' | 'unknown'>;
+  /** Pause before the second look for a copy that seems to be gone. Resolves at once when not given. */
+  wait?: (ms: number) => Promise<void>;
 }
+
+/** How long to wait before looking a second time for a synced copy that seems to have been deleted. */
+export const CONFIRM_DELETED_MS = 2000;
+/** How many uploads in a row may come back without `updated_at` moving before sync stops trying by itself. */
+export const MAX_UNSTAMPED_WRITES = 3;
 
 const MAX_PASSES = 4;
 const MAX_RETRY_MS = 5 * 60_000;
@@ -97,6 +109,10 @@ export class SyncEngine {
   private held: { info: ConflictInfo; row: RemoteRow | null; data: AppData | null } | null = null;
   /** A replacement of the local plan that the app has been asked to make but has not confirmed. */
   private awaiting: { print: string; updatedAt: string } | null = null;
+  /** Uploads in a row that the service accepted without moving `updated_at` (see recordWrite). */
+  private unstamped = 0;
+  /** The next cycle was asked for by the retry timer or by the user, not by an edit or a wake-up. */
+  private deliberate = false;
   private state: EngineState = { phase: 'idle', pending: false, message: null, problem: null, conflict: null, lastCheckedAt: null };
 
   constructor(deps: EngineDeps) {
@@ -158,6 +174,13 @@ export class SyncEngine {
     this.saveMeta(noteSynced(this.loadMeta(), print, awaiting.updatedAt));
     this.succeed();
     return true;
+  }
+
+  /** The user pressed "Sync now": also tries again after sync stopped trying by itself. */
+  syncNow(): Promise<void> {
+    this.unstamped = 0;
+    this.deliberate = true;
+    return this.sync();
   }
 
   /** Sync now. Calls made while a sync is running are folded into one follow-up run. */
@@ -253,6 +276,11 @@ export class SyncEngine {
       this.emit({ phase: 'conflict' });
       return;
     }
+    const deliberate = this.deliberate;
+    this.deliberate = false;
+    // While the service is not stamping uploads, an edit or a wake-up does not trigger yet another
+    // write: only the (limited, backed-off) retries and the user's own "Sync now" do.
+    if (this.unstamped > 0 && !deliberate) return;
     if (!d.isOnline()) {
       this.fail({ kind: 'network', message: 'This device is offline.' });
       return;
@@ -311,7 +339,9 @@ export class SyncEngine {
           else remoteError = parsed.error;
         }
         const remotePrint = remoteData !== null ? fingerprint(remoteData) : null;
-        if (remotePrint !== null && meta.sentFingerprints.includes(remotePrint) && !this.otherAccount && row.updatedAt !== meta.lastSyncedRemoteUpdatedAt) {
+        // Not while the device is in ask-first mode (its plan was lost and remade): there, this very copy
+        // may be the only one left of the lost plan, and nothing may replace it without a question.
+        if (remotePrint !== null && meta.ask === null && meta.sentFingerprints.includes(remotePrint) && !this.otherAccount && row.updatedAt !== meta.lastSyncedRemoteUpdatedAt) {
           // The synced copy is one of this device's own uploads, whose reply never arrived. It is the
           // new baseline, not somebody else's change.
           meta = noteSynced(meta, remotePrint, row.updatedAt);
@@ -384,9 +414,11 @@ export class SyncEngine {
 
         case 'pull': {
           if (!row || !remoteData) throw new Error('sync rule chose the synced copy without one');
-          if (!localEmpty && isEmptyData(remoteData)) {
-            // An emptied synced copy is about to clear this device: keep what was here.
-            const kept = this.backup({ savedAt: d.now(), source: 'device', reason: 'emptied', changedAt: meta.localChangedAt, data: local }, 'error');
+          if (!localEmpty && (isEmptyData(remoteData) || sharesNothing(local, remoteData))) {
+            // An emptied synced copy is about to clear this device, or one with none of the same goals
+            // and races is about to replace its plan (a different plan, not a newer version): keep what was here.
+            const reason = isEmptyData(remoteData) ? 'emptied' : 'unrelated';
+            const kept = this.backup({ savedAt: d.now(), source: 'device', reason, changedAt: meta.localChangedAt, data: local }, 'error');
             if (!kept) return;
           }
           const remotePrint = fingerprint(remoteData);
@@ -420,9 +452,31 @@ export class SyncEngine {
           return;
         }
 
-        case 'deleted':
+        case 'deleted': {
+          // One empty answer is not proof: a rejected session reads the same. Check the sign-in,
+          // then look once more after a pause, and only then conclude that the copy was deleted.
+          const session = d.checkSession ? await d.checkSession() : 'ok';
+          if (this.stopped) return;
+          if (session === 'invalid') {
+            this.fail({ kind: 'auth', message: 'Your sign-in could not be confirmed, so the synced copy cannot be read. Sign out and sign in again. Your plan is still on this device.' });
+            return;
+          }
+          if (session === 'unknown') {
+            this.fail({ kind: 'network', message: 'The sync service could not be reached.' });
+            return;
+          }
+          if (d.wait) await d.wait(CONFIRM_DELETED_MS);
+          if (this.stopped) return;
+          const again = await d.remote.fetch();
+          if (this.stopped) return;
+          if (!again.ok) {
+            this.fail(again.failure);
+            return;
+          }
+          if (again.row !== null) continue; // it is there after all: apply the rule to what was read
           this.end('The synced copy was deleted from another device, so sync has been turned off here. Your plan is still on this device.');
           return;
+        }
       }
     }
     // The plan kept changing while uploading; pick it up after the usual pause.
@@ -434,12 +488,18 @@ export class SyncEngine {
     if (expected !== null && updatedAt === expected) {
       // Every write must move `updated_at`: the conditional write depends on it to notice other
       // devices. If it did not move, the copies cannot be trusted to be in step.
-      this.fail({
-        kind: 'other',
-        message: 'The sync service is not recording when the synced copy changes, so changes from another device could be missed. Sync is not reliable until that is fixed. Your plan is still saved on this device.',
-      });
+      this.unstamped++;
+      const message = 'The sync service is not recording when the synced copy changes, so changes from another device could be missed. Sync is not reliable until that is fixed. Your plan is still saved on this device.';
+      if (this.unstamped >= MAX_UNSTAMPED_WRITES) {
+        // Enough: no more uploads until the user asks.
+        this.clearTimers();
+        this.emit({ phase: 'error', problem: 'other', message: `${message} Sync has stopped trying; press “Sync now” to try again.` });
+      } else {
+        this.fail({ kind: 'other', message });
+      }
       return false;
     }
+    this.unstamped = 0;
     this.saveMeta(noteSynced(this.loadMeta(), print, updatedAt));
     return true;
   }
@@ -497,6 +557,7 @@ export class SyncEngine {
     this.retryDelay = Math.min(this.retryDelay * 2, MAX_RETRY_MS);
     this.retry = this.timer(() => {
       this.retry = null;
+      this.deliberate = true;
       void this.sync();
     }, delay);
   }

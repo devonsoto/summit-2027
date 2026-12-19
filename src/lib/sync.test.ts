@@ -4,10 +4,10 @@ import type { AppData } from '../types';
 import { parseAppData, parseJson } from './storage';
 import type { StorageLike } from './storage';
 import {
-  MAX_BACKUPS, PLAN_KEY, STATUS_LABEL, SYNC_BACKUPS_KEY, SYNC_BACKUP_KEY, SYNC_META_KEY, addBackup, authLinkError, authMessage,
+  BACKUPS_RECOVERY_KEY, MAX_BACKUPS, PLAN_KEY, STATUS_LABEL, UNREADABLE_PLAN_KEY, SYNC_BACKUPS_KEY, SYNC_BACKUP_KEY, SYNC_META_KEY, addBackup, authLinkError, authMessage,
   belongsToAnotherAccount, canonicalJson, classifyError, countsOf, decideSync, deleteBackup, describeCounts, emptyMeta, fingerprint,
   inspectStoredPlan, isEmptyData, localState, markBackupExported, metaForUser, noteLocalChange, noteSynced, parseMeta, readBackups,
-  readMeta, readSyncConfig, statusOf, urlHasAuthParams, writeMeta,
+  readMeta, readSyncConfig, readUnreadBackups, startupHold, statusOf, unreadableCopyIsStale, urlHasAuthParams, writeMeta,
 } from './sync';
 import type { Decision, LocalFacts, LocalState, NewBackup, RemoteFacts, SyncMeta } from './sync';
 import type { EngineState } from './syncEngine';
@@ -192,6 +192,37 @@ describe('inspectStoredPlan', () => {
   });
 });
 
+describe('start-up hold', () => {
+  const synced: SyncMeta = { ...emptyMeta(), userId: 'u1', lastSyncedRemoteUpdatedAt: 'T1', syncedFingerprint: fingerprint(plan()) };
+  const withMeta = (meta: SyncMeta, extra: Record<string, string> = {}) => memoryStorage({ [SYNC_META_KEY]: JSON.stringify(meta), ...extra });
+
+  it('holds when the stored plan is unreadable', () => {
+    expect(startupHold(memoryStorage({ [PLAN_KEY]: '{broken' }), parseJson)).toBe('unreadable');
+    expect(startupHold(withMeta(synced, { [PLAN_KEY]: '{broken' }), parseJson)).toBe('unreadable');
+  });
+
+  it('holds when the plan is simply gone although this device had synced one with content', () => {
+    expect(startupHold(withMeta(synced), parseJson)).toBe('missing');
+  });
+
+  it('does not hold for a device that never synced, synced an empty plan, or has a readable plan', () => {
+    expect(startupHold(memoryStorage(), parseJson)).toBeNull();
+    expect(startupHold(withMeta({ ...emptyMeta(), userId: 'u1' }), parseJson)).toBeNull();
+    expect(startupHold(withMeta({ ...synced, syncedFingerprint: fingerprint(emptyData()) }), parseJson)).toBeNull();
+    expect(startupHold(withMeta(synced, { [PLAN_KEY]: JSON.stringify(plan()) }), parseJson)).toBeNull();
+    expect(startupHold(null, parseJson)).toBeNull();
+  });
+
+  it('the kept unreadable text is only stale once nothing is held or pending and a readable plan is stored', () => {
+    const good = { [PLAN_KEY]: JSON.stringify(plan()), [UNREADABLE_PLAN_KEY]: '{broken' };
+    expect(unreadableCopyIsStale(withMeta(synced, good), parseJson)).toBe(true);
+    expect(unreadableCopyIsStale(withMeta({ ...synced, hold: 'unreadable' }, good), parseJson)).toBe(false);
+    expect(unreadableCopyIsStale(withMeta({ ...synced, ask: 'unreadable' }, good), parseJson)).toBe(false);
+    expect(unreadableCopyIsStale(withMeta(synced, { [PLAN_KEY]: '{broken' }), parseJson)).toBe(false);
+    expect(unreadableCopyIsStale(withMeta(synced), parseJson)).toBe(false);
+  });
+});
+
 describe('backups', () => {
   const entry = (n: number, over: Partial<NewBackup> = {}): NewBackup => ({
     savedAt: `2027-01-01T10:00:${String(n).padStart(2, '0')}.000Z`, source: 'device', reason: 'conflict', changedAt: null,
@@ -268,9 +299,71 @@ describe('backups', () => {
     expect(deleteBackup(null, parseAppData, 'x')).toBe(false);
   });
 
-  it('leaves out an entry that fails import validation', () => {
-    const storage = memoryStorage({ [SYNC_BACKUPS_KEY]: JSON.stringify([{ v: 1, id: 'bad', savedAt: 'x', data: { goals: 'no' } }]) });
-    expect(readBackups(storage, parseAppData)).toEqual([]);
+  describe('entries this build cannot read (N2)', () => {
+    const newer = { v: 1, id: 'from-the-future', savedAt: '2027-03-03T03:03:03.000Z', source: 'device', reason: 'conflict', exported: false, data: { version: SCHEMA_VERSION + 1, goals: [{ id: 'x', title: 'Newer shape' }], somethingNew: true } };
+    const oddShape = { v: 7, whatever: [1, 2, 3] };
+
+    it('are listed as unreadable, not as backups, and not left out silently', () => {
+      const storage = memoryStorage({ [SYNC_BACKUPS_KEY]: JSON.stringify([newer, oddShape]) });
+      expect(readBackups(storage, parseAppData)).toEqual([]);
+      expect(readUnreadBackups(storage, parseAppData)).toEqual([
+        { id: 'from-the-future', savedAt: '2027-03-03T03:03:03.000Z', raw: newer },
+        { id: 'b1', savedAt: null, raw: oddShape },
+      ]);
+    });
+
+    it('survive every later write byte for byte: add, mark exported, delete another', () => {
+      const storage = memoryStorage({ [SYNC_BACKUPS_KEY]: JSON.stringify([newer, oddShape]) });
+      expect(addBackup(storage, parseAppData, entry(1)).ok).toBe(true);
+      expect(addBackup(storage, parseAppData, entry(2)).ok).toBe(true);
+      const [first, second] = readBackups(storage, parseAppData);
+      expect(markBackupExported(storage, parseAppData, first?.id ?? '')).toBe(true);
+      expect(deleteBackup(storage, parseAppData, second?.id ?? '')).toBe(true);
+      const onDisk = JSON.parse(storage.map.get(SYNC_BACKUPS_KEY) ?? '[]') as unknown[];
+      expect(onDisk.slice(0, 2)).toEqual([newer, oddShape]);
+      expect(readUnreadBackups(storage, parseAppData).map((b) => b.raw)).toEqual([newer, oddShape]);
+      expect(titles(storage)).toEqual(['Goal 1']);
+    });
+
+    it('are never dropped to make room, and count towards the cap', () => {
+      const storage = memoryStorage({ [SYNC_BACKUPS_KEY]: JSON.stringify([newer]) });
+      for (let n = 1; n < MAX_BACKUPS; n++) expect(addBackup(storage, parseAppData, entry(n)).ok).toBe(true);
+      expect(addBackup(storage, parseAppData, entry(99))).toEqual({ ok: false, reason: 'full' });
+      expect(readUnreadBackups(storage, parseAppData)).toHaveLength(1);
+    });
+
+    it('can be deleted by the user, and cannot be marked exported', () => {
+      const storage = memoryStorage({ [SYNC_BACKUPS_KEY]: JSON.stringify([newer]) });
+      expect(markBackupExported(storage, parseAppData, 'from-the-future')).toBe(false);
+      expect(deleteBackup(storage, parseAppData, 'from-the-future')).toBe(true);
+      expect(storage.map.get(SYNC_BACKUPS_KEY)).toBe('[]');
+    });
+
+    it('a list that is not a list at all is copied to a recovery key before it is written over', () => {
+      const storage = memoryStorage({ [SYNC_BACKUPS_KEY]: '{"this was": "a list once' });
+      expect(readBackups(storage, parseAppData)).toEqual([]);
+      expect(storage.map.has(BACKUPS_RECOVERY_KEY)).toBe(false); // reading alone changes nothing
+      expect(addBackup(storage, parseAppData, entry(1)).ok).toBe(true);
+      expect(JSON.parse(storage.map.get(BACKUPS_RECOVERY_KEY) ?? 'null')).toEqual(['{"this was": "a list once']);
+      expect(titles(storage)).toEqual(['Goal 1']);
+    });
+
+    it('and if that copy cannot be made, the corrupt list is left exactly as it is', () => {
+      const storage = memoryStorage({ [SYNC_BACKUPS_KEY]: '{corrupt' });
+      const set = storage.setItem;
+      storage.setItem = (k, v) => {
+        if (k === BACKUPS_RECOVERY_KEY) throw new Error('quota');
+        set(k, v);
+      };
+      expect(addBackup(storage, parseAppData, entry(1))).toEqual({ ok: false, reason: 'storage' });
+      expect(storage.map.get(SYNC_BACKUPS_KEY)).toBe('{corrupt');
+    });
+
+    it('an old single slot this build cannot read is left under its own key', () => {
+      const storage = memoryStorage({ [SYNC_BACKUP_KEY]: JSON.stringify(newer) });
+      expect(addBackup(storage, parseAppData, entry(1)).ok).toBe(true);
+      expect(storage.map.get(SYNC_BACKUP_KEY)).toBe(JSON.stringify(newer));
+    });
   });
 });
 
