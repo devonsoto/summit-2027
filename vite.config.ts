@@ -8,9 +8,11 @@ export default defineConfig({
   plugins: [
     react(),
     // Offline app shell. The service worker precaches the built files and answers navigations with
-    // index.html. There are no runtime-caching rules, so nothing from another origin (in particular
-    // *.supabase.co) is ever stored in or served from a cache. The manifest is the hand-written
-    // public/manifest.webmanifest and the worker is registered from src/pwa.ts.
+    // index.html. The one runtime-caching rule is for this site's own sync code chunk, which is left
+    // out of the precache (local-only users never download it) and cached the first time a page
+    // actually loads it. Nothing from another origin (in particular *.supabase.co) is ever stored in
+    // or served from a cache. The manifest is the hand-written public/manifest.webmanifest and the
+    // worker is registered from src/pwa.ts.
     VitePWA({
       strategies: 'generateSW',
       registerType: 'prompt',
@@ -18,6 +20,14 @@ export default defineConfig({
       manifest: false,
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,webmanifest}'],
+        globIgnores: ['**/syncRuntime-*.js'],
+        runtimeCaching: [
+          {
+            urlPattern: ({ url, sameOrigin }) => sameOrigin && /\/assets\/syncRuntime-[^/]+\.js$/.test(url.pathname),
+            handler: 'CacheFirst',
+            options: { cacheName: 'summit-sync-code', expiration: { maxEntries: 2 } },
+          },
+        ],
         navigateFallback: 'index.html',
         cleanupOutdatedCaches: true,
       },
