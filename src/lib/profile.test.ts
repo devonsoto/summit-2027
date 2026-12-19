@@ -3,7 +3,7 @@ import { emptyData } from '../types';
 import type { AppData, CheckIn } from '../types';
 import { computeElevation } from './points';
 import {
-  buildProfile, clampTo2027, cumulative, dayOfYear, describeProfile, earnedEvents, plannedEvents, valueOn,
+  buildProfile, clampTo2027, cumulative, dayOfYear, describeProfile, earnedEvents, paceGap, plannedEvents, valueOn,
 } from './profile';
 import { makeGoal, makeMilestone, makeRace } from './testdata';
 
@@ -99,7 +99,7 @@ describe('buildProfile', () => {
     expect(profile.earned.at(-1)).toEqual({ date: '2027-07-15', value: 19 });
     expect(profile.planned.at(-1)?.value).toBe(profile.totalPlanned);
     expect(profile.weeks).toHaveLength(52);
-    expect(profile.weeks[0]).toEqual({ week: 1, start: '2027-01-04', end: '2027-01-10', planned: 1, earned: 1 });
+    expect(profile.weeks[0]).toEqual({ week: 1, start: '2027-01-04', end: '2027-01-10', planned: 1, earned: 1, asOf: '2027-01-10', plannedAsOf: 1, gap: 0 });
     expect(profile.weeks[27]).toMatchObject({ week: 28, earned: 19 }); // week 28 contains 15 July
     expect(profile.weeks[28]?.earned).toBeNull();
     expect(profile.weeks[51]).toMatchObject({ end: '2027-12-31', planned: profile.totalPlanned });
@@ -148,6 +148,31 @@ describe('buildProfile', () => {
     expect(profile.markers.map((m) => [m.kind, m.date, m.done])).toEqual([
       ['race', '2027-05-01', true], ['deadline', '2027-06-30', true], ['race', '2027-09-01', false],
     ]);
+  });
+});
+
+describe('one comparison everywhere: earned against the plan as of that day', () => {
+  it('the week containing today reports the same gap as the chart summary, on every day of that week', () => {
+    // Week 28 is Mon 12 – Sun 18 July; the plan steps up on Sunday (check-in) so "end of week" and "today" differ.
+    for (const today of ['2027-07-12', '2027-07-15', '2027-07-17', '2027-07-18']) {
+      const profile = buildProfile(sample, today);
+      const current = profile.weeks.find((w) => w.asOf === today);
+      expect(current?.week).toBe(28);
+      expect(current?.gap).toBe(paceGap(profile));
+      expect(current?.plannedAsOf).toBe(valueOn(profile.planned, today));
+      const words = current!.gap! === 0 ? 'level with the plan' : `${Math.abs(current!.gap!)} ${current!.gap! > 0 ? 'ahead of' : 'behind'} the plan`;
+      expect(describeProfile(profile)).toContain(words);
+    }
+    const midweek = buildProfile(sample, '2027-07-15').weeks[27]!;
+    expect(midweek.planned - midweek.plannedAsOf!).toBe(1); // the week's own check-in is not due until Sunday
+  });
+
+  it('finished weeks compare at the end of the week; future weeks have no comparison', () => {
+    const profile = buildProfile(sample, '2027-07-15');
+    expect(profile.weeks[0]).toMatchObject({ asOf: '2027-01-10', gap: 0 });
+    expect(profile.weeks[10]).toMatchObject({ asOf: profile.weeks[10]!.end, gap: profile.weeks[10]!.earned! - profile.weeks[10]!.planned });
+    expect(profile.weeks[28]).toMatchObject({ asOf: null, plannedAsOf: null, gap: null });
+    expect(paceGap(buildProfile(emptyData(), '2026-12-18'))).toBeNull();
   });
 });
 

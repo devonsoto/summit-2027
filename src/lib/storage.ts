@@ -3,7 +3,10 @@ import {
 } from '../types';
 import type { AppData, CheckIn, Goal, GoalType, IfThen, Milestone, Motive, Race } from '../types';
 import { normaliseBirthday } from './calendar';
-import { WEEKS_IN_2027, isIn2027, isValidYMD } from './dates';
+import { CAMPS, campIndexFor } from './camps';
+import { WEEKS_IN_2027, isIn2027, isValidYMD, weekEnd2027 } from './dates';
+import { computeElevation } from './points';
+import { sanitiseMentalPlan } from './sportPsych';
 import { newId } from './ids';
 
 export const STORAGE_KEY = 'summit-2027:data';
@@ -16,6 +19,18 @@ const str = (v: unknown, max = 5000): string => (typeof v === 'string' ? v.slice
 const oneOf = <T extends string>(v: unknown, options: readonly T[], fallback: T): T =>
   typeof v === 'string' && (options as readonly string[]).includes(v) ? (v as T) : fallback;
 const dateOr = <T>(v: unknown, fallback: T): string | T => (isValidYMD(v) ? v : fallback);
+
+/**
+ * Completion dates are whatever "today" was when something was ticked off, so
+ * unlike planned dates they can honestly fall just outside 2027: a milestone
+ * done in December 2026, or week 52's check-in written in early January 2028.
+ * Anything outside the year either side of the plan is not a date this app
+ * could have produced, so it is dropped in favour of the planned date.
+ */
+export const COMPLETION_WINDOW = { from: '2026-01-01', to: '2028-12-31' } as const;
+export const isCompletionDate = (v: unknown): v is string =>
+  isValidYMD(v) && v >= COMPLETION_WINDOW.from && v <= COMPLETION_WINDOW.to;
+const completionOr = <T>(v: unknown, fallback: T): string | T => (isCompletionDate(v) ? v : fallback);
 
 /**
  * Version 1 -> 2: completion dates became required for the elevation profile.
@@ -84,7 +99,7 @@ function parseMilestone(v: unknown, seen: Set<string>): Milestone | null {
     // The app only plans 2027: a milestone dated outside it is kept, but undated.
     date: isIn2027(v.date) ? v.date : '',
     done,
-    doneAt: done ? dateOr(v.doneAt, null) : null,
+    doneAt: done ? completionOr(v.doneAt, null) : null,
   };
 }
 
@@ -136,7 +151,7 @@ function parseGoal(v: unknown): Goal | string {
       .map((m) => withDoneDate(m, v.deadline as string)),
     confidence,
     achieved,
-    achievedAt: achieved ? dateOr(v.achievedAt, v.deadline) : null,
+    achievedAt: achieved ? completionOr(v.achievedAt, v.deadline) : null,
     archived: v.archived === true,
     createdAt: dateOr(v.createdAt, v.deadline),
   };
@@ -151,7 +166,9 @@ function parseRace(v: unknown): Race | string {
   if (!isValidYMD(v.date)) return `race "${name}" has no valid date`;
   if (!isIn2027(v.date)) return `race "${name}" is dated outside 2027 (${v.date})`;
   const status = oneOf(v.status, RACE_STATUSES, 'planned');
+  const mentalPlan = sanitiseMentalPlan(v.mentalPlan);
   return {
+    ...(mentalPlan ? { mentalPlan } : {}),
     id,
     name,
     date: v.date,
@@ -162,7 +179,7 @@ function parseRace(v: unknown): Race | string {
     goalTime: str(v.goalTime, 100),
     goalId: typeof v.goalId === 'string' && v.goalId ? v.goalId : null,
     status,
-    finishedAt: status === 'finished' ? dateOr(v.finishedAt, v.date) : null,
+    finishedAt: status === 'finished' ? completionOr(v.finishedAt, v.date) : null,
     resultTime: str(v.resultTime, 100),
     notes: str(v.notes),
   };
@@ -181,7 +198,8 @@ function parseCheckIn(v: unknown): CheckIn | string {
     blockers: str(v.blockers),
     control: str(v.control),
     nextAction: str(v.nextAction),
-    completedAt: v.completedAt,
+    // A date outside the window is replaced by the last day of that week.
+    completedAt: isCompletionDate(v.completedAt) ? v.completedAt : weekEnd2027(week),
   };
 }
 
@@ -227,10 +245,13 @@ export function parseAppData(input: unknown): ParseResult {
   }
   data.checkIns = [...weeks.values()].sort((a, b) => a.week - b.week);
   const settings = isRec(raw.settings) ? raw.settings : {};
+  // The file's "camps already announced" is only trusted when it names a real camp, and it can never be
+  // lower than the camp this plan has already reached (those would otherwise be announced late).
   const seen = settings.campsSeen;
+  const claimed = CAMPS.some((camp) => camp.index === seen) ? (seen as number) : 0;
   data.settings = {
     birthday: normaliseBirthday(settings.birthday),
-    campsSeen: typeof seen === 'number' && Number.isInteger(seen) ? Math.min(4, Math.max(0, seen)) : 0,
+    campsSeen: Math.max(claimed, campIndexFor(computeElevation(data).progress)),
   };
   return { ok: true, data };
 }

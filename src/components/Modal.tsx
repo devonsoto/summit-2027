@@ -8,6 +8,8 @@ interface ModalProps {
   eyebrow?: string;
   onClose: () => void;
   size?: 'small' | 'medium' | 'large';
+  /** Keep a steady height from step to step, so buttons in the footer do not move. */
+  tall?: boolean;
   children: ReactNode;
   footer?: ReactNode;
 }
@@ -16,15 +18,19 @@ interface ModalProps {
  * A native <dialog> opened with showModal(): the browser traps focus, makes
  * the rest of the page inert, closes on Escape and returns focus afterwards.
  */
-export function Modal({ title, eyebrow, onClose, size = 'medium', children, footer }: ModalProps) {
+export function Modal({ title, eyebrow, onClose, size = 'medium', tall = false, children, footer }: ModalProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-
+  const headingRef = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (!dialog.open) dialog.showModal();
+    // Start at the field or button marked for it, otherwise at the heading; never on the Close button.
+    // (React's autoFocus cannot do this: it runs while the dialog is still closed.)
+    const wanted = dialog.querySelector<HTMLElement>('[data-autofocus]');
+    (wanted ?? headingRef.current)?.focus({ preventScroll: true });
     return () => {
       if (dialog.open) dialog.close();
       // Hand focus back to whatever opened the dialog (browsers do not always do this on unmount).
@@ -39,7 +45,7 @@ export function Modal({ title, eyebrow, onClose, size = 'medium', children, foot
   return (
     <dialog
       ref={ref}
-      className={`modal modal-${size}`}
+      className={`modal modal-${size}${tall ? ' modal-tall' : ''}`}
       aria-labelledby={titleId}
       onCancel={(event) => {
         // React bubbles `cancel` from a nested dialog (a confirmation) to this one; only react to our own.
@@ -53,7 +59,7 @@ export function Modal({ title, eyebrow, onClose, size = 'medium', children, foot
         <header className="modal-head">
           <div>
             {eyebrow && <p className="eyebrow">{eyebrow}</p>}
-            <h2 id={titleId}>{title}</h2>
+            <h2 id={titleId} ref={headingRef} tabIndex={-1}>{title}</h2>
           </div>
           <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
             <IconClose />
@@ -83,7 +89,7 @@ export function ConfirmDialog({ title, children, confirmLabel, danger, onConfirm
       onClose={onCancel}
       footer={
         <>
-          <button type="button" className="button" onClick={onCancel} autoFocus>
+          <button type="button" className="button" onClick={onCancel} data-autofocus>
             Cancel
           </button>
           <button type="button" className={danger ? 'button button-danger' : 'button button-primary'} onClick={onConfirm}>

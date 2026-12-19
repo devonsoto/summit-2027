@@ -7,13 +7,15 @@ const FIELD_LABEL = { psychology: 'Psychology', philosophy: 'Philosophy' } as co
 /** One research entry, rendered entirely from the research file. */
 export function PrincipleCard({ principle, compact = false }: { principle: Principle; compact?: boolean }) {
   const url = safeUrl(principle.url);
+  // Compact cards sit straight under a dialog or page title (h2); full cards sit under a group heading (h3).
+  const Heading = compact ? 'h3' : 'h4';
   return (
     <article className={compact ? 'principle principle-compact' : 'principle'}>
       <p className="principle-tags">
         <span className={`tag tag-${principle.field}`}>{FIELD_LABEL[principle.field]}</span>
         <span className="tag">{ERA_LABEL[principle.era]}</span>
       </p>
-      <h4>{principle.name}</h4>
+      <Heading className="principle-name">{principle.name}</Heading>
       <p className="principle-thinker">
         {principle.thinker} <span className="muted">({principle.years})</span>
       </p>

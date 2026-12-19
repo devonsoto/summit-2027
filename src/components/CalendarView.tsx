@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { FRESH_START_LABELS, buildDayIndex, freshStartReasons } from '../lib/calendar';
 import type { DayItem, FreshStart } from '../lib/calendar';
@@ -7,6 +7,7 @@ import {
   week2027Of, weekdayIndex,
 } from '../lib/dates';
 import { newId } from '../lib/ids';
+import { prefersReducedMotion } from '../lib/motion';
 import { freshStartPrinciples } from '../lib/principles';
 import { useStore } from '../state/store';
 import { useUi } from '../state/ui';
@@ -66,6 +67,28 @@ export function CalendarView() {
   // One day is in the tab order; the arrow keys move between days (roving tabindex).
   const [focusDate, setFocusDate] = useState<YMD>(() => (isIn2027(today) ? today : YEAR_START));
 
+  const todayMonth = isIn2027(today) ? (parseYMD(today)?.month ?? null) : null;
+
+  const showMonth = (month: number) => {
+    document.getElementById(`month-${month}`)?.scrollIntoView({ block: 'start', behavior: prefersReducedMotion() ? 'instant' : 'smooth' });
+  };
+
+  // Where the months stack into a long column, open on the current month instead of January.
+  useEffect(() => {
+    if (todayMonth === null) return;
+    if (window.matchMedia?.('(max-width: 1080px)').matches !== true) return;
+    showMonth(todayMonth);
+    // Only on arrival: later date changes must not move the page under the reader.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const goToToday = () => {
+    if (todayMonth === null) return;
+    showMonth(todayMonth);
+    setFocusDate(today);
+    document.getElementById(`day-${today}`)?.focus({ preventScroll: true });
+  };
+
   const onDayKey = (event: KeyboardEvent<HTMLButtonElement>, date: YMD) => {
     const moves: Record<string, number> = {
       ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7,
@@ -86,7 +109,7 @@ export function CalendarView() {
       <div className="view-head">
         <div>
           <h2 id="cal-h">2027</h2>
-          <p className="muted">The whole year on one screen. Pick any day to see what is on it or to add something. With a keyboard, the arrow keys move between days.</p>
+          <p className="muted">All twelve months of 2027. Pick any day to see what is on it or to add something. With a keyboard, the arrow keys move between days.</p>
         </div>
       </div>
 
@@ -101,10 +124,15 @@ export function CalendarView() {
         <li><span className="legend-fresh" /> Fresh-start date</li>
         <li><span className="legend-today" /> Today</li>
       </ul>
+      {todayMonth !== null && (
+        <div>
+          <button type="button" className="button" onClick={goToToday}>Go to today</button>
+        </div>
+      )}
 
       <div className="year">
         {GRIDS.map(({ name, month, weeks }) => (
-          <section key={month} className="month" aria-label={`${name} ${YEAR}`}>
+          <section key={month} id={`month-${month}`} className="month" aria-label={`${name} ${YEAR}`}>
             <h3>{name}</h3>
             <div className="month-grid">
               <div className="week week-head" aria-hidden="true">
@@ -124,6 +152,7 @@ export function CalendarView() {
                       .join(', ');
                     const classes = ['day'];
                     if (isToday) classes.push('is-today');
+                    if (date < today) classes.push('is-past');
                     if (fresh.length) classes.push('is-fresh');
                     if (items.length) classes.push('has-items');
                     if (d >= 5) classes.push('is-weekend');

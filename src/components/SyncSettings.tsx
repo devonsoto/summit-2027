@@ -163,7 +163,7 @@ function Backups() {
     const stamp = backup.savedAt.replace(/[^0-9]/g, '').slice(0, 14);
     if (download(serialise(backup.data), `summit-2027-sync-backup-${stamp}.json`, 'application/json')) {
       markBackupExported(id);
-      setMessage('Backup downloaded. To bring it back, use Import JSON.');
+      setMessage('Backup downloaded. To bring it back, use Restore from backup.');
     } else {
       setMessage('The backup could not be downloaded in this browser.');
     }
@@ -370,7 +370,7 @@ export function SyncSettings() {
       <h3>Sync across devices</h3>
       {!sync.configured ? (
         <>
-          <p>Sync is not set up for this copy of the app, so your plan stays in this browser only, exactly as before. Use Export JSON and Import JSON below to move it between devices.</p>
+          <p>Sync is not set up for this copy of the app, so your plan stays in this browser only, exactly as before. Use Download backup and Restore from backup below to move it between devices.</p>
           <p className="small muted">
             To turn sync on, the site has to be built with two settings, <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_PUBLISHABLE_KEY</code> (see the README).
           </p>

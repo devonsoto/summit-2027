@@ -1,3 +1,5 @@
+import type { RaceMoment } from './data/sportPsych';
+
 /** All dates are local-calendar strings 'YYYY-MM-DD'. See src/lib/dates.ts. */
 export type YMD = string;
 
@@ -84,6 +86,8 @@ export interface Race {
   finishedAt: YMD | null;
   resultTime: string;
   notes: string;
+  /** His own mental plan for the race, by moment (optional; moments left blank are absent). */
+  mentalPlan?: Partial<Record<RaceMoment, string>>;
 }
 
 export interface CheckIn {

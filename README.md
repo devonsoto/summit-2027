@@ -2,18 +2,19 @@
 
 A personal planning app for 2027: set goals through a short research-backed walkthrough, plan races, see the whole year on one calendar, and check in once a week. Everything you complete earns elevation, which builds a mountain. A hiker climbs it as you go, and each achieved goal or finished race earns a snowboard run back down.
 
-Built with Vite, React, TypeScript and D3 (modular packages: `d3-shape`, `d3-scale`, `d3-ease`, `d3-interpolate`). The plan is stored in the browser's `localStorage` and can be exported and imported as JSON. It needs no backend; signing in to the optional sync (below) keeps a copy in a Supabase project so a phone and a computer stay in step. The app can be installed to a phone's home screen and works offline.
+Built with Vite, React, TypeScript and D3 (modular packages: `d3-shape`, `d3-scale`, `d3-ease`, `d3-interpolate`, `d3-contour`). The mountain is drawn on a plain 2D canvas: no WebGL and no 3D library. The plan is stored in the browser's `localStorage` and can be downloaded and restored as a JSON backup. It needs no backend; signing in to the optional sync (below) keeps a copy in a Supabase project so a phone and a computer stay in step. The app can be installed to a phone's home screen and works offline.
 
 ## Features
 
-- **Goals** set through seven short steps, each backed by an entry on "The research" page.
+- **Goals** set through seven short steps, each backed by an entry on "Research" page, which also has a sport-psychology section.
 - **Races** with A / B / C priority, a countdown to the next one, and results.
 - **Calendar** of all of 2027 on one page, with fresh-start dates marked.
 - **Weekly check-in**: four questions, one per ISO week.
-- **The mountain**: a seeded, D3-generated scene that is built from the base up as you earn elevation, with strata, a tree line, a snow line, and a sky that goes from night to sunrise. Camps at 25%, 50% and 75% get a tent when you reach them.
+- **The mountain**: a real, seeded terrain you can turn. Drag it (or use the arrow keys when it is focused) to look around the summit; "Reset view" puts it back, and your angle is remembered on this device (under its own key, `summit-2027:view`, so it is not part of the plan or its backups). It stands in a landscape of foothills and forest, and is shaded from a light that moves with your progress, from moonlight at the start to a low sunrise at the top, with cast shadows, cool blue shade, snow, rock and trees. What you have earned is in full colour; the rest is a blueprint with contour rings above a glowing build line. Camps at 25%, 50% and 75% get a tent when you reach them.
+- **Mental plan for each race**: optional notes for six moments (weeks before, race week, race morning, during, when it hurts, after), each with collapsible guidance drawn from sport-psychology research. A race with a written "when it hurts" plan is marked "Mental plan ready". That section carries a plain safety note: it is about the ordinary discomfort of hard effort, not a reason to push through warning signs.
 - **The descent**: a carved snowboard run for each goal achieved or race finished (skip it with Escape or a click; it is replaced by a plain state change when your device asks for reduced motion).
 - **Progress**: an elevation profile chart of planned versus earned points across the year, readable by keyboard, with a table underneath.
-- **Backups**: export and import as JSON. Backups from the first version of the app still load.
+- **Backups**: "Download backup" and "Restore from backup" in Settings (a JSON file). Backups from the first version of the app still load.
 
 The thinking behind the motion and feedback is written up in [`docs/DESIGN_NOTES.md`](docs/DESIGN_NOTES.md).
 
@@ -69,7 +70,7 @@ The constants live in `src/lib/points.ts`. The mountain is built in proportion t
 
 ### Goals
 
-"New goal" opens seven short steps: name it, why it matters, what is in your control, best outcome and main obstacle, if–then plans, milestones, and a confidence check. Only the title and deadline are required. Each step has a "Why this step" panel whose content comes from `src/data/research.ts`; the same entries are listed in full on "The research" page. No research claim, name or citation is written in the UI code.
+"New goal" opens seven short steps: name it, why it matters, what is in your control, best outcome and main obstacle, if–then plans, milestones, and a confidence check. Only the title and deadline are required. Each step has a "Why this step" panel whose content comes from `src/data/research.ts`; the same entries are listed in full on "Research" page. No research claim, name or citation is written in the UI code. The same holds for the sport-psychology guidance, which comes from `src/data/sportPsych.ts`; athlete examples there are paraphrased with a source link and shown under the study of the same technique.
 
 Skipped steps stay visible: each goal shows how many of the seven steps are in good shape and what is still thin.
 
@@ -83,7 +84,7 @@ One check-in per ISO week. 2027 has 52 ISO weeks; week 1 starts on Monday 4 Janu
 
 ### Your data
 
-Saved under the `summit-2027:data` key in `localStorage`, with a schema version (`src/lib/storage.ts` validates and migrates it). The current schema is version 2, which records when each race was finished; version 1 data is migrated on load, and a completed item that has no date falls back to its planned date. Use *Settings → Export JSON* for a backup, and *Import JSON* to restore it or move to another device. Clearing the browser's site data deletes the plan, so keep a backup.
+Saved under the `summit-2027:data` key in `localStorage`, with a schema version (`src/lib/storage.ts` validates and migrates it). The current schema is version 2, which records when each race was finished; version 1 data is migrated on load, and a completed item that has no date falls back to its planned date. Use *Settings → Download backup* for a backup, and *Restore from backup* to restore it or move to another device. Clearing the browser's site data deletes the plan, so keep a backup.
 
 ## Sync across devices (optional)
 
@@ -100,7 +101,7 @@ Both are public by design: the publishable key only lets a signed-in user reach 
 
 **How it behaves.**
 
-- `localStorage` stays the source of truth. The app renders from it and works offline; sync only copies the same document (the one Export JSON gives you) to and from the account.
+- `localStorage` stays the source of truth. The app renders from it and works offline; sync only copies the same document (the one Download backup gives you) to and from the account.
 - Sign in with email and password under *Settings → Sync across devices*. Passwords rather than emailed sign-in links, because an app installed on an iPhone home screen has storage separate from Safari, so a link opened from the mail app would sign in the wrong one.
 - A change on this device is uploaded about 1.5 seconds after the last edit. The synced copy is checked when you sign in, when the app loads, when it comes back into view, and when the connection returns.
 - The header chip says where things stand: *Local only*, *Synced*, *Syncing…*, *Offline, saved on this device*, *Sync error*, *Sync paused: choose a version*, or *Sync paused* (the stored plan could not be read).
@@ -135,14 +136,18 @@ The installed app has its own storage, separate from the browser tab. Sign in to
 ```
 src/
   data/research.ts     the verified research entries (the only source of research text)
+  data/sportPsych.ts   sport-psychology techniques and sourced athlete examples (the only source of that text)
   lib/                 pure logic with unit tests beside each module (testdata.ts holds test builders)
     dates.ts           local-date helpers, ISO weeks, month grids
     points.ts          scoring and progress
     checkins.ts        check-in window, streaks, goals without progress
     goals.ts           which planning steps are still thin
     calendar.ts        what sits on each day, fresh-start dates
-    mountain.ts        scene geometry on D3 curves: trail, hiker position, descent line
-    scenery.ts         seeded ranges, strata, snow line, trees, and the sky for each height
+    terrain.ts         the mountain as a seeded heightfield, and what stands on it: trail, descent line, camps, trees, contours
+    project3d.ts       the orbit camera: projection, painter's order, view-angle limits
+    shading.ts         sun position, hillshade, cast shadow, occlusion, snow and rock colour
+    sky.ts, random.ts  the sky for each height; seeded random numbers and noise
+    sportPsych.ts      the UI's doorway to the sport-psychology file; mental-plan validation
     camps.ts           Trailhead, Base Camp, High Camp, The Ridge, Summit
     profile.ts         the planned and earned series behind the elevation profile chart
     reducer.ts         every state change
@@ -154,7 +159,8 @@ src/
     ids.ts, motion.ts  id generation; reduced-motion check and shared animation timings
   state/               store (reducer + context + persistence), UI context, and sync.tsx (sync provider)
   pwa.ts               service-worker registration, update and install prompts
-  components/          the views, dialogs, the mountain scene and the chart
+  components/          the views, dialogs and the chart
+  components/scene/    the mountain: canvas renderer and the interactive component
 docs/DESIGN_NOTES.md   the game-design and motivation sources behind the feedback, with what each one changed
   styles.css           hand-written CSS, no UI library
 ```

@@ -3,11 +3,13 @@ import type { FormEvent } from 'react';
 import { YEAR_END, YEAR_START, isIn2027 } from '../lib/dates';
 import { newId } from '../lib/ids';
 import { POINTS } from '../lib/points';
+import { RACE_MOMENTS, hasHurtPlan, plannedMoments, sanitiseMentalPlan } from '../lib/sportPsych';
 import { useStore } from '../state/store';
 import { PRIORITIES, RACE_STATUSES, RACE_TYPES } from '../types';
 import type { Priority, Race, RaceStatus, RaceType, YMD } from '../types';
 import { IconTrash } from './Icons';
 import { ConfirmDialog, Modal } from './Modal';
+import { MomentGuidance, SafetyNote } from './SportPsych';
 
 export const STATUS_LABEL: Record<RaceStatus, string> = {
   planned: 'Planned',
@@ -65,9 +67,13 @@ export function RaceForm({ raceId, initialDate, onClose }: Props) {
       resultTime: race.resultTime.trim(),
       notes: race.notes.trim(),
     };
+    // Blank moments are not stored; a race with nothing written has no mental plan at all.
+    const mentalPlan = sanitiseMentalPlan(race.mentalPlan);
+    if (mentalPlan) clean.mentalPlan = mentalPlan;
+    else delete clean.mentalPlan;
     if (existing) {
       const { id: _id, finishedAt: _finishedAt, ...patch } = clean;
-      dispatch({ type: 'race/update', id: existing.id, patch, today });
+      dispatch({ type: 'race/update', id: existing.id, patch: { ...patch, mentalPlan }, today });
     } else {
       dispatch({ type: 'race/add', race: clean, today });
     }
@@ -75,12 +81,12 @@ export function RaceForm({ raceId, initialDate, onClose }: Props) {
   };
 
   return (
-    <Modal title={existing ? 'Edit race' : 'Add a race'} size="medium" onClose={onClose}>
+    <Modal title={existing ? 'Edit race' : 'Add a race'} size="large" onClose={onClose}>
       <form className="stack" onSubmit={onSubmit} noValidate>
         <div className="field">
           <label htmlFor="rf-name">Race</label>
           <input
-            id="rf-name" type="text" value={race.name} maxLength={200} autoFocus={!existing} required
+            id="rf-name" type="text" value={race.name} maxLength={200} data-autofocus={existing ? undefined : ''} required
             aria-invalid={showErrors && !!nameError} aria-describedby={showErrors && nameError ? 'rf-name-err' : undefined}
             onChange={(e) => set('name', e.target.value)}
           />
@@ -155,6 +161,28 @@ export function RaceForm({ raceId, initialDate, onClose }: Props) {
           <label htmlFor="rf-notes">Notes <span className="optional">optional</span></label>
           <textarea id="rf-notes" rows={3} value={race.notes} onChange={(e) => set('notes', e.target.value)} />
         </div>
+        <details className="mental" open={plannedMoments(race) > 0 || undefined}>
+          <summary>
+            Mental plan <span className="optional">optional</span>
+            <span className="muted"> · {plannedMoments(race)} of {RACE_MOMENTS.length} moments written{hasHurtPlan(race) ? ' · ready for the hard part' : ''}</span>
+          </summary>
+          <div className="stack mental-body">
+            <p className="help">Decide now what you will think and do at each point of the race. A few words each is enough.</p>
+            {RACE_MOMENTS.map(({ moment, label, prompt }) => (
+              <div className="field" key={moment}>
+                <label htmlFor={`rf-mp-${moment}`}>{label}</label>
+                <p className="help" id={`rf-mp-${moment}-help`}>{prompt}</p>
+                {moment === 'when-it-hurts' && <SafetyNote />}
+                <textarea
+                  id={`rf-mp-${moment}`} rows={2} maxLength={2000} aria-describedby={`rf-mp-${moment}-help`}
+                  value={race.mentalPlan?.[moment] ?? ''}
+                  onChange={(e) => set('mentalPlan', { ...race.mentalPlan, [moment]: e.target.value })}
+                />
+                <MomentGuidance moment={moment} label={label} />
+              </div>
+            ))}
+          </div>
+        </details>
         <div className="form-actions">
           {existing && (
             <button type="button" className="button button-danger-quiet" onClick={() => setConfirmDelete(true)}>

@@ -2,7 +2,12 @@
 
 Round 2 of Summit 2027 added a D3-built mountain, a descent with "game feel", camps, and an elevation profile chart. These are the principles that shaped it, each with the source it comes from and the concrete change it drives in the app.
 
-Every source below was opened and read in December 2026 (some as summaries of the original work; where that is the case it says so). The wording is paraphrase, not quotation.
+How each source was read, in December 2026:
+
+- **Read directly:** the MDA paper, the Pichlmair & Johansen survey, Swink's 2007 article, the d3-ease documentation, and Cameron, Banko & Pierce (2001).
+- **Read only through a summary or record page, not the original:** the "Juice It or Lose It" talk (GDC Vault session page and the survey's account of it; the talk was not watched), Swink's book *Game Feel* (only his article), the twelve principles of animation (Wikipedia's summary of Johnston & Thomas), Deci, Koestner & Ryan 1999 (the abstract, from a university repository page), Kao's juiciness study (as reported in the survey), and Silverman & Barasch (the authors' own INSEAD article and a Psychology Today summary; the journal paper was not read).
+
+Each section says which applies. The wording is paraphrase, not quotation.
 
 **The guardrail that overrides everything else.** The app's own research page includes self-determination theory. Feedback in this app must be *informational* (it tells you something true about your own progress) and never *controlling* (it tries to make you do something). So: no invented points, no loot, no nagging, no guilt, and nothing is ever taken away for a missed week.
 
@@ -37,7 +42,7 @@ Every source below was opened and read in December 2026 (some as summaries of th
 
 ## 4. Scale the response to the size of the achievement
 
-**Source.** Same survey: amplification exists to signal *how important* an event is; and Jonasson & Purho's talk "Juice It or Lose It" (GDC Europe 2012, Independent Games Summit), where a plain game is made satisfying on stage by layering feedback. Session record: <https://gdcvault.com/play/1016487/contactUs> (I read the session description and the survey's account of the talk, not the talk itself.)
+**Source.** Same survey: amplification exists to signal *how important* an event is; and Jonasson & Purho's talk "Juice It or Lose It" (GDC Europe 2012, Independent Games Summit), where a plain game is made satisfying on stage by layering feedback. Session record: <https://gdcvault.com/play/1016487/> (I read the session description and the survey's account of the talk, not the talk itself.)
 
 **Idea.** If everything is celebrated equally, nothing is.
 
@@ -91,7 +96,7 @@ Every source below was opened and read in December 2026 (some as summaries of th
 
 **Idea.** Seeing an intact streak makes people more likely to continue; seeing a broken one highlighted makes them less likely to. The harm is smaller when the streak can be repaired, and counting weekly rather than daily is gentler. The authors advise against announcing a break.
 
-**Caveat.** The studies used short streaks in simulated apps, so long real-world streaks are less certain.
+**Caveat.** This one comes from Markman's Psychology Today summary, not from the authors' article: he notes that the studies used very short streaks in lab settings, so how people respond to long-running streaks is less clear.
 
 **In the app.** The streak is weekly, not daily. It does not break while the current week is still open. A missed week can be filled in late, which repairs the streak. There is no notification, colour change or message when a streak ends, and the check-in page shows "longest" and "done N of 52" next to it so one number never carries the whole story. Points earned are never removed.
 
@@ -109,9 +114,20 @@ Every source below was opened and read in December 2026 (some as summaries of th
 
 ---
 
+## Round 3: the mountain as terrain
+
+The same principles, applied to a mountain you can turn:
+
+- **Context (6).** The peak is now a heightfield with ridges, gullies and a shoulder, shaded from a light source, so height and steepness can be read from any side. The light is tied to progress: a high, cool moon at the start, a low, warm sun at the summit. Lambertian shading, a soft cast shadow, darker gullies and a slight fade with distance do the work that outlines did in the flat version.
+- **Legible feedback (11).** Built ground is solid and lit; unbuilt ground is a wire blueprint above a flat "deck" at the build height, ringed by the orange build line (a `d3-contour` at that height). The hiker stands on that line.
+- **Streamlining (3).** Dragging turns the mountain and nothing else; a vertical swipe on a phone still scrolls the page. A click is told apart from a drag by distance moved, so skipping a ride never fights with looking around. The angle is kept where it is left and remembered.
+- **Restraint (5).** No inertia, no auto-rotation. The only automatic camera move is during a ride, when the camera turns just far enough to keep the rider in view and then returns to the angle it was left at. With reduced motion there is no camera move at all, but dragging still works.
+- **Staging (7).** The peak fills about three quarters of the scene and stands in a landscape of foothills that fade into the distant ranges, so the eye goes to the summit first. What is not built yet is the same relief drawn as a blueprint with contour rings; a thin glowing line marks the height reached.
+- **Honesty about the trade.** The terrain is drawn as small flat cells. At rest they are a few pixels across and read as a smooth surface with a faint texture; while the mountain is moving it is drawn coarser to keep up, and looks blockier until it settles.
+
 ## What was deliberately left out
 
-- Sound (asked not to add it).
+- Sound: left out by design.
 - Screen shake, confetti, combo counters, levels, XP, leaderboards, daily login rewards.
 - Reminders or notifications of any kind.
 - Any message triggered by *not* doing something.
