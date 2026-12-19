@@ -52,7 +52,7 @@ describe('projection', () => {
           const flagTop = summit.sy - 36 * (c.scale / 400) * summit.k;
           expect(flagTop).toBeGreaterThan(2);
           // Room for the hiker (about 52 scene units tall at this scale) standing on the summit.
-          expect(summit.sy - 34 * Math.max(0.9, (c.scale / 400) * 1.55) * summit.k).toBeGreaterThan(0);
+          expect(summit.sy - 34 * Math.max(0.8, (c.scale / 400) * 1.55) * summit.k).toBeGreaterThan(0);
           expect(summit.sx).toBeCloseTo(width / 2);
           for (let a = 0; a < 6.3; a += 0.4) {
             const p = project(c, RADIUS * Math.sin(a), 0, RADIUS * Math.cos(a));

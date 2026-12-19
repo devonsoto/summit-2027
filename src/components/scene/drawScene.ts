@@ -974,7 +974,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, frame: SceneFrame): Sce
   // ── The moving layer ──
   const unit = camera.scale / 400;
   const figure = Math.max(0.8, unit * 1.35);
-  const person = Math.max(0.9, unit * 1.55); // the hiker and rider are never less than about 30px tall
+  const person = Math.max(0.8, unit * 1.55); // the hiker and rider are never less than about 27px tall
 
   // Tents: an outline until the camp is reached, then pitched.
   CAMP_SITES.forEach((site: CampSite, slot) => {
