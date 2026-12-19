@@ -2,7 +2,7 @@
 
 A personal planning app for 2027: set goals through a short research-backed walkthrough, plan races, see the whole year on one calendar, and check in once a week. Everything you complete earns elevation, which builds a mountain. A hiker climbs it as you go, and each achieved goal or finished race earns a snowboard run back down.
 
-Built with Vite, React, TypeScript and D3 (modular packages: `d3-shape`, `d3-scale`, `d3-ease`, `d3-interpolate`). There is no backend: the plan is stored in the browser's `localStorage` and can be exported and imported as JSON.
+Built with Vite, React, TypeScript and D3 (modular packages: `d3-shape`, `d3-scale`, `d3-ease`, `d3-interpolate`). The plan is stored in the browser's `localStorage` and can be exported and imported as JSON. It needs no backend; signing in to the optional sync (below) keeps a copy in a Supabase project so a phone and a computer stay in step. The app can be installed to a phone's home screen and works offline.
 
 ## Features
 
@@ -85,6 +85,41 @@ One check-in per ISO week. 2027 has 52 ISO weeks; week 1 starts on Monday 4 Janu
 
 Saved under the `summit-2027:data` key in `localStorage`, with a schema version (`src/lib/storage.ts` validates and migrates it). The current schema is version 2, which records when each race was finished; version 1 data is migrated on load, and a completed item that has no date falls back to its planned date. Use *Settings → Export JSON* for a backup, and *Import JSON* to restore it or move to another device. Clearing the browser's site data deletes the plan, so keep a backup.
 
+## Sync across devices (optional)
+
+Sync is off unless the site is built with two settings. Copy `.env.example` to `.env.local` for local work, or add them in Vercel under *Project → Settings → Environment Variables*, then redeploy:
+
+```
+VITE_SUPABASE_URL=https://<project-ref>.supabase.co
+VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_…
+```
+
+Both are public by design: the publishable key only lets a signed-in user reach their own row. Without them the app is local-only and Settings says so.
+
+**What it needs in Supabase.** Email + password sign-in, and one table, `public.planner_state`: `user_id uuid` (primary key, default `auth.uid()`, references `auth.users` on delete cascade), `data jsonb`, `schema_version int`, and `updated_at timestamptz` set by a trigger on every insert and update. Row-level security allows a signed-in user to select, insert, update and delete only the row where `user_id = auth.uid()`. For the emailed links (confirm sign-up, reset password) to come back to the app, the site's address must be the project's *Site URL* or in its list of allowed redirect URLs (*Authentication → URL Configuration*).
+
+**How it behaves.**
+
+- `localStorage` stays the source of truth. The app renders from it and works offline; sync only copies the same document (the one Export JSON gives you) to and from the account.
+- Sign in with email and password under *Settings → Sync across devices*. Passwords rather than emailed sign-in links, because an app installed on an iPhone home screen has storage separate from Safari, so a link opened from the mail app would sign in the wrong one.
+- A change on this device is uploaded about 1.5 seconds after the last edit. The synced copy is checked when you sign in, when the app loads, when it comes back into view, and when the connection returns.
+- The header chip says where things stand: *Local only*, *Synced*, *Syncing…*, *Offline, saved on this device*, *Sync error*, or *Sync paused: choose a version*.
+- Nothing is overwritten silently. If the synced copy is newer and this device has no changes of its own, the device takes it. If this device has changes and the synced copy has not moved, the device uploads. If both changed, or you sign in on a device that already has a plan while the account has a different one, the app asks which to keep; the other is kept as a backup on the device and can be exported from the sync section.
+- A synced copy goes through the same validation and migration as an imported backup before it is used. One saved by a newer version of the app (a higher schema number) is refused, and nothing is changed on either side.
+- Signing out leaves the plan on the device. *Delete synced copy* removes only the copy in the account, and signs that device out so it is not uploaded again.
+- Network, permission and storage errors never touch the plan on the device; they show in the chip and in Settings.
+
+The rule itself is a pure function with its tests (`decideSync` in `src/lib/sync.ts`). Uploads are conditional on the `updated_at` the device last saw, so a copy changed elsewhere a moment ago is noticed rather than overwritten. Sync keeps its own bookkeeping under `summit-2027:sync` (and the backup under `summit-2027:sync:backup`, the session under `summit-2027:sync:auth`); the plan under `summit-2027:data` and its schema are untouched. The Supabase library is a separate chunk that is only loaded for sync.
+
+## Install on a phone
+
+The app is a PWA: `public/manifest.webmanifest`, icons generated from `public/favicon.svg` (`npm run icons`), and a service worker (built by `vite-plugin-pwa`) that keeps the app shell available offline and offers a reload when a new version is ready. The worker only caches the site's own built files; requests to Supabase are never cached.
+
+- **iPhone or iPad (Safari):** Share → *Add to Home Screen*.
+- **Android (Chrome):** menu → *Install app*, or the *Install Summit* button in Settings when the browser offers it.
+
+The installed app has its own storage, separate from the browser tab. Sign in to sync in both (or export and import a backup) to bring the plan across.
+
 ## Project layout
 
 ```
@@ -102,9 +137,13 @@ src/
     profile.ts         the planned and earned series behind the elevation profile chart
     reducer.ts         every state change
     storage.ts         load, save, validate, migrate, import
+    sync.ts            sync rule (decideSync), bookkeeping, status wording: pure
+    syncEngine.ts      runs the rule against a remote store; syncRemote.ts is the Supabase table adapter
+    syncLoader.ts      loads syncRuntime.ts (Supabase client + engine) on demand
     principles.ts      the UI's only doorway to the research file
     ids.ts, motion.ts  id generation; reduced-motion check and shared animation timings
-  state/               store (reducer + context + persistence) and UI context
+  state/               store (reducer + context + persistence), UI context, and sync.tsx (sync provider)
+  pwa.ts               service-worker registration, update and install prompts
   components/          the views, dialogs, the mountain scene and the chart
 docs/DESIGN_NOTES.md   the game-design and motivation sources behind the feedback, with what each one changed
   styles.css           hand-written CSS, no UI library
