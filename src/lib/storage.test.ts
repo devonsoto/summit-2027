@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SCHEMA_VERSION, emptyData } from '../types';
 import type { AppData } from '../types';
-import { STORAGE_KEY, loadData, migrate, parseAppData, parseJson, saveData, serialise } from './storage';
+import { COMPLETION_WINDOW, STORAGE_KEY, loadData, migrate, parseAppData, parseJson, saveData, serialise } from './storage';
 import type { StorageLike } from './storage';
 import { makeGoal, makeMilestone, makeRace } from './testdata';
 
@@ -126,6 +126,83 @@ describe('parseAppData', () => {
     expect(result.ok && result.data.goals[0]?.milestones.map((m) => m.date)).toEqual(['', '2027-12-31']);
   });
 
+  it('keeps honest completion dates just outside 2027 and replaces impossible ones with the planned date', () => {
+    expect(COMPLETION_WINDOW).toEqual({ from: '2026-01-01', to: '2028-12-31' });
+    const result = parseAppData({
+      ...emptyData(),
+      goals: [
+        makeGoal({
+          id: 'a', deadline: '2027-06-30', achieved: true, achievedAt: '2031-01-01',
+          milestones: [
+            makeMilestone({ id: 'early', date: '2027-02-01', done: true, doneAt: '2026-12-18' }), // ticked before the year: kept
+            makeMilestone({ id: 'absurd', date: '2027-03-01', done: true, doneAt: '1999-05-05' }), // not possible: planned date
+            makeMilestone({ id: 'undated', date: '', done: true, doneAt: '2040-01-01' }), // not possible, no date: deadline
+          ],
+        }),
+      ],
+      races: [
+        makeRace({ id: 'r1', date: '2027-05-01', status: 'finished', finishedAt: '2025-12-31' }),
+        makeRace({ id: 'r2', date: '2027-05-02', status: 'finished', finishedAt: '2027-04-30' }),
+      ],
+      checkIns: [
+        { week: 52, forward: 'x', completedAt: '2028-01-02' }, // the last day of week 52: kept
+        { week: 3, forward: 'x', completedAt: '2019-01-01' }, // not possible: end of week 3
+      ],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const goal = result.data.goals[0]!;
+    expect(goal.achievedAt).toBe('2027-06-30');
+    expect(goal.milestones.map((m) => m.doneAt)).toEqual(['2026-12-18', '2027-03-01', '2027-06-30']);
+    expect(result.data.races.map((r) => r.finishedAt)).toEqual(['2027-05-01', '2027-04-30']);
+    expect(result.data.checkIns.map((c) => [c.week, c.completedAt])).toEqual([[3, '2027-01-24'], [52, '2028-01-02']]);
+  });
+
+  it('sanity-checks campsSeen: unknown camps are ignored and it is never below the camp already reached', () => {
+    const weeks = (n: number) => Array.from({ length: n }, (_, i) => ({ week: i + 1, forward: 'x', completedAt: '2027-06-01' }));
+    const seen = (campsSeen: unknown, checkIns: unknown[] = []) => {
+      const result = parseAppData({ ...emptyData(), checkIns, settings: { birthday: null, campsSeen } });
+      return result.ok ? result.data.settings.campsSeen : 'error';
+    };
+    expect(seen(2)).toBe(2); // a real camp, plan since grew: trusted
+    expect(seen(99)).toBe(0);
+    expect(seen(-1)).toBe(0);
+    expect(seen(2.5)).toBe(0);
+    expect(seen('3')).toBe(0);
+    expect(seen(undefined)).toBe(0);
+    expect(seen(0, weeks(30))).toBe(2); // 30 of 52 is past High Camp: not announced late
+    expect(seen(99, weeks(52))).toBe(4);
+    expect(seen(4, weeks(1))).toBe(4);
+  });
+
+  it('keeps a saved view angle when it is usable, and loads fine without one', () => {
+    const withView = (view: unknown) => {
+      const result = parseAppData({ ...emptyData(), settings: { birthday: null, campsSeen: 0, view } });
+      return result.ok ? result.data.settings : 'error';
+    };
+    expect(withView({ yaw: 1.5, pitch: 0.4 })).toEqual({ birthday: null, campsSeen: 0, view: { yaw: 1.5, pitch: 0.4 } });
+    expect(withView({ yaw: -1, pitch: 9 })).toMatchObject({ view: { yaw: Math.PI * 2 - 1, pitch: 0.5 } });
+    for (const bad of [undefined, null, 'left', 4, { yaw: 'a', pitch: 1 }, { yaw: Number.NaN, pitch: 0.3 }, []]) {
+      expect(withView(bad)).toEqual({ birthday: null, campsSeen: 0 });
+    }
+    // A version 2 backup written before the view existed is unchanged by a round trip.
+    expect(parseJson(serialise(sample))).toEqual({ ok: true, data: sample });
+    const turned = { ...sample, settings: { ...sample.settings, view: { yaw: 2, pitch: 0.5 } } };
+    expect(parseJson(serialise(turned))).toEqual({ ok: true, data: turned });
+  });
+
+  it('keeps a race\'s mental plan when it is usable, and loads races without one unchanged', () => {
+    const plan = { 'when-it-hurts': 'If my legs go at 15k, then I count to 100.', 'race-morning': 'Coffee, warm-up, three breaths' };
+    const withPlan = { ...emptyData(), races: [{ ...makeRace(), mentalPlan: { ...plan, bogus: 'x', during: '   ', after: 3 } }] };
+    const result = parseAppData(withPlan);
+    expect(result.ok && result.data.races[0]?.mentalPlan).toEqual(plan);
+    const plain = parseAppData({ ...emptyData(), races: [makeRace()] });
+    expect(plain.ok && 'mentalPlan' in plain.data.races[0]!).toBe(false);
+    const junk = parseAppData({ ...emptyData(), races: [{ ...makeRace(), mentalPlan: 'be brave' }] });
+    expect(junk.ok && 'mentalPlan' in junk.data.races[0]!).toBe(false);
+    if (result.ok) expect(parseJson(serialise(result.data))).toEqual({ ok: true, data: result.data });
+  });
+
   it('clears a done-date on a milestone that is not done', () => {
     const result = parseAppData({ ...emptyData(), goals: [makeGoal({ milestones: [makeMilestone({ done: false, doneAt: '2027-01-01' })] })] });
     expect(result.ok && result.data.goals[0]?.milestones[0]?.doneAt).toBeNull();
@@ -172,7 +249,7 @@ describe('migrate', () => {
     expect(data.races.map((r) => r.finishedAt)).toEqual(['2027-04-10', null]);
     expect(data.races[0]?.goalId).toBe('g1');
     expect(data.checkIns).toHaveLength(1);
-    expect(data.settings).toEqual({ birthday: '07-19', campsSeen: 0 });
+    expect(data.settings).toEqual({ birthday: '07-19', campsSeen: 1 }); // 19 of 76 points is exactly Base Camp, so it is not announced late
     // And it survives a save / load round trip unchanged.
     expect(parseJson(serialise(data))).toEqual({ ok: true, data });
   });

@@ -27,6 +27,15 @@ export interface WeekRow {
   planned: number;
   /** Cumulative points earned by the end of the week; null for weeks that have not started. */
   earned: number | null;
+  /**
+   * The day the comparison is made on: the end of the week, or today when the
+   * week is still in progress. Null for weeks that have not started.
+   */
+  asOf: YMD | null;
+  /** What the plan asked for by `asOf`. */
+  plannedAsOf: number | null;
+  /** Earned minus planned, both as of `asOf` (positive = ahead). The chart's summary uses the same number. */
+  gap: number | null;
 }
 
 export interface MonthRow {
@@ -151,12 +160,18 @@ export function buildProfile(data: AppData, today: YMD): Profile {
   for (let week = 1; week <= WEEKS_IN_2027; week++) {
     const start = weekStart2027(week);
     const end = clampTo2027(weekEnd2027(week));
+    const started = earnedThrough !== null && start <= earnedThrough;
+    const asOf = started && earnedThrough !== null ? (earnedThrough < end ? earnedThrough : end) : null;
+    const plannedAsOf = asOf !== null ? valueOn(planned, asOf) : null;
     weeks.push({
       week,
       start,
       end,
       planned: valueOn(planned, end),
-      earned: earnedThrough !== null && start <= earnedThrough ? valueOn(earned, end) : null,
+      earned: started ? valueOn(earned, end) : null,
+      asOf,
+      plannedAsOf,
+      gap: asOf !== null && plannedAsOf !== null ? valueOn(earned, asOf) - plannedAsOf : null,
     });
   }
 
@@ -199,12 +214,20 @@ export function dayOfYear(date: YMD): number {
   return toEpochDay(clampTo2027(date)) - toEpochDay(YEAR_START);
 }
 
+/**
+ * Earned minus planned as of the last day of the earned line (today, during 2027).
+ * The tooltip for that day's week reports the same figure. Null before the line starts.
+ */
+export function paceGap(profile: Profile): number | null {
+  if (profile.earnedThrough === null) return null;
+  return profile.totalEarned - valueOn(profile.planned, profile.earnedThrough);
+}
+
 /** One-sentence description of the profile for screen readers. */
 export function describeProfile(profile: Profile): string {
   const base = `Cumulative elevation across 2027. ${profile.totalEarned} of ${profile.totalPlanned} planned points earned`;
   if (profile.earnedThrough === null) return `${base}. The earned line starts in January 2027.`;
-  const expected = valueOn(profile.planned, profile.earnedThrough);
-  const gap = profile.totalEarned - expected;
+  const gap = paceGap(profile) ?? 0;
   const pace = gap === 0 ? 'level with the plan' : gap > 0 ? `${gap} ahead of the plan` : `${-gap} behind the plan`;
   return `${base}, ${pace} for this point in the year.`;
 }

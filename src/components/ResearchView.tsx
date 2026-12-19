@@ -1,5 +1,7 @@
 import { principlesByEra } from '../lib/principles';
+import { SPORT_PRINCIPLES } from '../data/sportPsych';
 import { PrincipleCard } from './PrinciplePanel';
+import { AthleteDisclaimer, SportPrincipleCard } from './SportPsych';
 
 const GROUPS = [
   { era: 'historical', title: 'Historical', id: 'research-historical' },
@@ -36,6 +38,25 @@ export function ResearchView() {
           </section>
         );
       })}
+
+      <section aria-labelledby="research-sport" className="research-group">
+        <h3 id="research-sport">
+          Sport psychology <span className="count">{SPORT_PRINCIPLES.length}</span>
+        </h3>
+        <p className="muted">
+          Techniques for the mental side of racing. They are what the guidance inside each race’s mental plan is drawn from. Where an athlete is mentioned, the example sits under the study of the same technique.
+        </p>
+        {SPORT_PRINCIPLES.some((p) => p.examples.length > 0) && <AthleteDisclaimer />}
+        {SPORT_PRINCIPLES.length === 0 ? (
+          <p className="muted">Nothing listed here yet.</p>
+        ) : (
+          <div className="research-grid">
+            {SPORT_PRINCIPLES.map((p) => (
+              <SportPrincipleCard key={p.id} principle={p} />
+            ))}
+          </div>
+        )}
+      </section>
     </section>
   );
 }

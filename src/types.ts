@@ -1,3 +1,5 @@
+import type { RaceMoment } from './data/sportPsych';
+
 /** All dates are local-calendar strings 'YYYY-MM-DD'. See src/lib/dates.ts. */
 export type YMD = string;
 
@@ -84,6 +86,8 @@ export interface Race {
   finishedAt: YMD | null;
   resultTime: string;
   notes: string;
+  /** His own mental plan for the race, by moment (optional; moments left blank are absent). */
+  mentalPlan?: Partial<Record<RaceMoment, string>>;
 }
 
 export interface CheckIn {
@@ -101,6 +105,8 @@ export interface Settings {
   birthday: string | null;
   /** Highest camp (0 Trailhead … 4 Summit) already announced, so each camp is announced once. */
   campsSeen: number;
+  /** The angle the mountain was last left at; absent or null means the default view. */
+  view?: { yaw: number; pitch: number } | null;
 }
 
 export const SCHEMA_VERSION = 2;

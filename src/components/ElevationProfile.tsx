@@ -102,7 +102,9 @@ export function ElevationProfile() {
     setActive(Math.max(0, Math.min(51, active === null && (event.key === 'ArrowLeft' || event.key === 'ArrowRight') ? current : next)));
   };
 
-  const gap = week && week.earned !== null ? week.earned - week.planned : null;
+  // Same comparison as the chart's summary: earned against the plan as of that day (today, for the week in progress).
+  const gap = week?.gap ?? null;
+  const inProgress = week !== undefined && week.asOf !== null && week.asOf < week.end;
 
   return (
     <div className="profile">
@@ -119,6 +121,20 @@ export function ElevationProfile() {
       >
         <p className="axis-title" aria-hidden="true">Elevation (points, running total)</p>
         <svg viewBox={`0 0 ${width} ${height}`} width={width} height={height} role="img" aria-label={describeProfile(profile)}>
+          <defs>
+            <linearGradient id={`${tipId}-fill`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="#f0803c" stopOpacity="0.42" />
+              <stop offset="1" stopColor="#f0803c" stopOpacity="0.04" />
+            </linearGradient>
+          </defs>
+
+          {/* The stretches between camps, as faint alternating bands of height. */}
+          {profile.totalPlanned > 0 && CAMPS.slice(0, 4).map((camp, index) => {
+            const top = y(CAMPS[index + 1]!.at * profile.totalPlanned);
+            const bottom = y(camp.at * profile.totalPlanned);
+            return index % 2 === 1 ? <rect key={camp.index} className="camp-band" x={x0} y={top} width={Math.max(0, x1 - x0)} height={Math.max(0, bottom - top)} /> : null;
+          })}
+
           {yTicks.map((tick) => (
             <g key={tick}>
               <line className="grid" x1={x0} x2={x1} y1={y(tick)} y2={y(tick)} />
@@ -145,7 +161,7 @@ export function ElevationProfile() {
             );
           })}
 
-          <path className="earned-area" d={paths.earnedArea} />
+          <path className="earned-area" d={paths.earnedArea} fill={`url(#${tipId}-fill)`} />
           <path className="planned-line" d={paths.planned} />
           <path className="earned-line" d={paths.earnedLine} />
 
@@ -210,7 +226,10 @@ export function ElevationProfile() {
           {week && (
             <>
               <p className="tip-title">Week {week.week} · {formatShort(week.start)} to {formatShort(week.end)}</p>
-              <p><span className="key key-planned" aria-hidden="true" /> Planned by then: <strong>{week.planned}</strong></p>
+              <p>
+                <span className="key key-planned" aria-hidden="true" /> {inProgress ? 'Planned by today' : 'Planned by then'}:{' '}
+                <strong>{inProgress ? week.plannedAsOf : week.planned}</strong>
+              </p>
               <p>
                 <span className="key key-earned" aria-hidden="true" /> Earned:{' '}
                 <strong>{week.earned === null ? 'not yet' : week.earned}</strong>

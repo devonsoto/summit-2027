@@ -3,6 +3,11 @@ export function prefersReducedMotion(): boolean {
   return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
 }
 
+/** True on touch-first devices, where there is no Escape key to mention. */
+export function prefersCoarsePointer(): boolean {
+  return typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches === true;
+}
+
 /** Shared timing for scripted motion, in milliseconds. The CSS tokens in styles.css mirror the short ones. */
 export const DURATION = {
   quick: 140,
@@ -16,6 +21,7 @@ export const DURATION = {
   stop: 520,
   pause: 260,
   toast: 6500,
+  campToast: 4500,
   float: 1500,
 } as const;
 

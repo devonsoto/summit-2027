@@ -1,4 +1,5 @@
 import { diffDays, formatLong, formatShort, relativeDays } from '../lib/dates';
+import { hasHurtPlan } from '../lib/sportPsych';
 import { useStore } from '../state/store';
 import { useUi } from '../state/ui';
 import { IconCheck, IconEdit, IconPlus, IconUndo } from './Icons';
@@ -66,6 +67,7 @@ export function RacesView() {
                     {race.distance && <span className="tag">{race.distance}</span>}
                     {race.location && <span className="tag">{race.location}</span>}
                     <span className={race.status === 'finished' ? 'tag tag-accent' : 'tag'}>{STATUS_LABEL[race.status]}</span>
+                    {hasHurtPlan(race) && <span className="tag tag-owned"><IconCheck size={13} /> Mental plan ready</span>}
                   </p>
                   {(race.goalTime || race.resultTime) && (
                     <p className="small">

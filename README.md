@@ -2,15 +2,16 @@
 
 A personal planning app for 2027: set goals through a short research-backed walkthrough, plan races, see the whole year on one calendar, and check in once a week. Everything you complete earns elevation, which builds a mountain. A hiker climbs it as you go, and each achieved goal or finished race earns a snowboard run back down.
 
-Built with Vite, React, TypeScript and D3 (modular packages: `d3-shape`, `d3-scale`, `d3-ease`, `d3-interpolate`). There is no backend: the plan is stored in the browser's `localStorage` and can be exported and imported as JSON.
+Built with Vite, React, TypeScript and D3 (modular packages: `d3-shape`, `d3-scale`, `d3-ease`, `d3-interpolate`, `d3-contour`). The mountain is drawn on a plain 2D canvas: no WebGL and no 3D library. There is no backend: the plan is stored in the browser's `localStorage` and can be exported and imported as JSON.
 
 ## Features
 
-- **Goals** set through seven short steps, each backed by an entry on "The research" page.
+- **Goals** set through seven short steps, each backed by an entry on "The research" page, which also has a sport-psychology section.
 - **Races** with A / B / C priority, a countdown to the next one, and results.
 - **Calendar** of all of 2027 on one page, with fresh-start dates marked.
 - **Weekly check-in**: four questions, one per ISO week.
-- **The mountain**: a seeded, D3-generated scene that is built from the base up as you earn elevation, with strata, a tree line, a snow line, and a sky that goes from night to sunrise. Camps at 25%, 50% and 75% get a tent when you reach them.
+- **The mountain**: a real, seeded terrain you can turn. Drag it (or use the arrow keys when it is focused) to look around the summit; "Reset view" puts it back, and your angle is remembered. It stands in a landscape of foothills and forest, and is shaded from a light that moves with your progress, from moonlight at the start to a low sunrise at the top, with cast shadows, cool blue shade, snow, rock and trees. What you have earned is in full colour; the rest is a blueprint with contour rings above a glowing build line. Camps at 25%, 50% and 75% get a tent when you reach them.
+- **Mental plan for each race**: optional notes for six moments (weeks before, race week, race morning, during, when it hurts, after), each with collapsible guidance drawn from sport-psychology research. A race with a written "when it hurts" plan is marked "Mental plan ready".
 - **The descent**: a carved snowboard run for each goal achieved or race finished (skip it with Escape or a click; it is replaced by a plain state change when your device asks for reduced motion).
 - **Progress**: an elevation profile chart of planned versus earned points across the year, readable by keyboard, with a table underneath.
 - **Backups**: export and import as JSON. Backups from the first version of the app still load.
@@ -69,7 +70,7 @@ The constants live in `src/lib/points.ts`. The mountain is built in proportion t
 
 ### Goals
 
-"New goal" opens seven short steps: name it, why it matters, what is in your control, best outcome and main obstacle, if–then plans, milestones, and a confidence check. Only the title and deadline are required. Each step has a "Why this step" panel whose content comes from `src/data/research.ts`; the same entries are listed in full on "The research" page. No research claim, name or citation is written in the UI code.
+"New goal" opens seven short steps: name it, why it matters, what is in your control, best outcome and main obstacle, if–then plans, milestones, and a confidence check. Only the title and deadline are required. Each step has a "Why this step" panel whose content comes from `src/data/research.ts`; the same entries are listed in full on "The research" page. No research claim, name or citation is written in the UI code. The same holds for the sport-psychology guidance, which comes from `src/data/sportPsych.ts`; athlete examples there are paraphrased with a source link and shown under the study of the same technique.
 
 Skipped steps stay visible: each goal shows how many of the seven steps are in good shape and what is still thin.
 
@@ -90,14 +91,18 @@ Saved under the `summit-2027:data` key in `localStorage`, with a schema version 
 ```
 src/
   data/research.ts     the verified research entries (the only source of research text)
+  data/sportPsych.ts   sport-psychology techniques and sourced athlete examples (the only source of that text)
   lib/                 pure logic with unit tests beside each module (testdata.ts holds test builders)
     dates.ts           local-date helpers, ISO weeks, month grids
     points.ts          scoring and progress
     checkins.ts        check-in window, streaks, goals without progress
     goals.ts           which planning steps are still thin
     calendar.ts        what sits on each day, fresh-start dates
-    mountain.ts        scene geometry on D3 curves: trail, hiker position, descent line
-    scenery.ts         seeded ranges, strata, snow line, trees, and the sky for each height
+    terrain.ts         the mountain as a seeded heightfield, and what stands on it: trail, descent line, camps, trees, contours
+    project3d.ts       the orbit camera: projection, painter's order, view-angle limits
+    shading.ts         sun position, hillshade, cast shadow, occlusion, snow and rock colour
+    sky.ts, random.ts  the sky for each height; seeded random numbers and noise
+    sportPsych.ts      the UI's doorway to the sport-psychology file; mental-plan validation
     camps.ts           Trailhead, Base Camp, High Camp, The Ridge, Summit
     profile.ts         the planned and earned series behind the elevation profile chart
     reducer.ts         every state change
@@ -105,7 +110,8 @@ src/
     principles.ts      the UI's only doorway to the research file
     ids.ts, motion.ts  id generation; reduced-motion check and shared animation timings
   state/               store (reducer + context + persistence) and UI context
-  components/          the views, dialogs, the mountain scene and the chart
+  components/          the views, dialogs and the chart
+  components/scene/    the mountain: canvas renderer and the interactive component
 docs/DESIGN_NOTES.md   the game-design and motivation sources behind the feedback, with what each one changed
   styles.css           hand-written CSS, no UI library
 ```
