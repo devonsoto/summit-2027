@@ -39,9 +39,10 @@ function Example({ example }: { example: AthleteExample }) {
  */
 export function SportPrincipleCard({ principle, compact = false }: { principle: SportPrinciple; compact?: boolean }) {
   const url = safeUrl(principle.url);
+  const Heading = compact ? 'h3' : 'h4';
   return (
     <article className={compact ? 'principle principle-compact' : 'principle'}>
-      <h4>{principle.name}</h4>
+      <Heading className="principle-name">{principle.name}</Heading>
       <p>{principle.summary}</p>
       <p>
         <strong>How to do it:</strong> {principle.howTo}

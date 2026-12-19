@@ -86,7 +86,7 @@ export function RaceForm({ raceId, initialDate, onClose }: Props) {
         <div className="field">
           <label htmlFor="rf-name">Race</label>
           <input
-            id="rf-name" type="text" value={race.name} maxLength={200} autoFocus={!existing} required
+            id="rf-name" type="text" value={race.name} maxLength={200} data-autofocus={existing ? undefined : ''} required
             aria-invalid={showErrors && !!nameError} aria-describedby={showErrors && nameError ? 'rf-name-err' : undefined}
             onChange={(e) => set('name', e.target.value)}
           />
