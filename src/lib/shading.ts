@@ -63,6 +63,8 @@ const rockRamp = scaleLinear<string>()
   .range(['#454f69', '#58617d', '#6d7692', '#8990a7'])
   .interpolate(interpolateLab)
   .clamp(true);
+/** The ramp sampled once into a table: parsing a colour string for every node of a big grid is slow. */
+const ROCK: Rgb[] = Array.from({ length: 256 }, (_, i) => toRgb(rockRamp(i / 255)));
 const SNOW = toRgb('#f8f6f1');
 const FOREST = toRgb('#1f3a33');
 const patchNoise = makeNoise(77);
@@ -86,7 +88,7 @@ export function forestCover(height: number, normalY: number, x = 0, z = 0): numb
 
 /** Unlit surface colour (albedo) of the ground. */
 export function groundColor(height: number, normalY: number, x = 0, z = 0): Rgb {
-  const rock = toRgb(rockRamp(height));
+  const rock = ROCK[Math.max(0, Math.min(255, Math.round(height * 255)))]!;
   // Strata: faint alternating bands of harder and softer rock.
   const band = 1 + 0.08 * Math.sin(height * Math.PI * 2 * 13);
   const snow = snowCover(height, normalY, x, z);
@@ -183,8 +185,11 @@ const BLUEPRINT_LIGHT_DIR = (() => {
   return v.map((c) => c / length);
 })();
 
+/** Rows worked on between pauses when shading is run in slices. */
+const ROWS_PER_STEP = 6;
+
 const surfaces = new WeakMap<Terrain, Surface>();
-function surfaceOf(terrain: Terrain): Surface {
+function* surfaceSteps(terrain: Terrain): Generator<void, Surface> {
   const hit = surfaces.get(terrain);
   if (hit) return hit;
   const { n, heights, half } = terrain;
@@ -226,6 +231,7 @@ function surfaceOf(terrain: Terrain): Surface {
       surface.edge[k] = smoothstep(0.84, 0.985, Math.max(Math.abs(x), Math.abs(z)) / half);
       nodeBlue[k] = Math.max(0, nx * BLUEPRINT_LIGHT_DIR[0]! + ny * BLUEPRINT_LIGHT_DIR[1]! + nz * BLUEPRINT_LIGHT_DIR[2]!) * surface.occlusion[k]!;
     }
+    if (j % ROWS_PER_STEP === ROWS_PER_STEP - 1) yield;
   }
   for (let j = 0; j < cells; j++) {
     for (let i = 0; i < cells; i++) {
@@ -279,16 +285,27 @@ export function sampleShade(terrain: Terrain, shaded: ShadedTerrain, x: number, 
  * border takes its colours from it, so the two join without a seam.
  */
 export function shadeTerrain(terrain: Terrain, sun: Sun, around?: { terrain: Terrain; shaded: ShadedTerrain }): ShadedTerrain {
+  const steps = shadeTerrainSteps(terrain, sun, around);
+  let result = steps.next();
+  while (!result.done) result = steps.next();
+  return result.value;
+}
+
+/** The same work as shadeTerrain, pausing every few rows so it can be spread over idle time on a slow device. */
+export function* shadeTerrainSteps(terrain: Terrain, sun: Sun, around?: { terrain: Terrain; shaded: ShadedTerrain }): Generator<void, ShadedTerrain> {
   const { n, half } = terrain;
   const cells = n - 1;
   const step = (2 * half) / (n - 1);
-  const surface = surfaceOf(terrain);
+  const surface = yield* surfaceSteps(terrain);
   const nodeRgb = new Float32Array(n * n * 3);
   const nodeDirect = new Float32Array(n * n);
   const outer: Rgb = [0, 0, 0];
   // Cast shadows are found per node, then softened once so their edges are not stepped.
   const hard = new Float32Array(n * n);
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) hard[j * n + i] = shadowAt(terrain, i, j, sun);
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) hard[j * n + i] = shadowAt(terrain, i, j, sun);
+    if (j % ROWS_PER_STEP === ROWS_PER_STEP - 1) yield;
+  }
   const shadow = new Float32Array(n * n);
   for (let j = 0; j < n; j++) {
     for (let i = 0; i < n; i++) {
@@ -325,6 +342,7 @@ export function shadeTerrain(terrain: Terrain, sun: Sun, around?: { terrain: Ter
         nodeRgb[k * 3 + c] = edge > 0 ? lerp(own, outer[c]!, edge) : own;
       }
     }
+    if (j % (ROWS_PER_STEP * 4) === ROWS_PER_STEP * 4 - 1) yield;
   }
   const rgb = new Uint8ClampedArray(cells * cells * 3);
   const direct = new Float32Array(cells * cells);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { forestCover, groundColor, hazeMix, mixColor, parseColor, sampleShade, shadeTerrain, snowCover, sunFor, tone } from './shading';
+import { forestCover, groundColor, hazeMix, mixColor, parseColor, sampleShade, shadeTerrain, shadeTerrainSteps, snowCover, sunFor, tone } from './shading';
 import type { Rgb } from './shading';
 import { skyFor } from './sky';
 import { OUTER_HALF, RADIUS, SNOW_LINE, TREE_LINE, buildTerrain } from './terrain';
@@ -85,6 +85,18 @@ describe('shadeTerrain', () => {
     expect(shaded.inside[0]).toBe(0);
     const count = shaded.inside.reduce((n, v) => n + v, 0);
     expect(count / (cells * cells)).toBeCloseTo((Math.PI * RADIUS * RADIUS) / 4, 1);
+  });
+
+  it('gives the same result when run in slices', () => {
+    const steps = shadeTerrainSteps(buildTerrain(49), sun);
+    let pauses = 0;
+    let result = steps.next();
+    while (!result.done) {
+      pauses++;
+      result = steps.next();
+    }
+    expect(pauses).toBeGreaterThan(3);
+    expect(Array.from(result.value.rgb)).toEqual(Array.from(shadeTerrain(buildTerrain(49), sun).rgb));
   });
 
   it('lights the side facing the sun more than the side facing away', () => {

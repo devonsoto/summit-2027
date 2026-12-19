@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CONTOUR_LEVELS, GRID, HEIGHT_SCALE, OUTER_HALF, RADIUS, SNOW_LINE, TRAILHEAD_HEIGHT, TREE_LINE, buildHeight, buildTerrain,
-  buildTrail, campSites, contourLines, descentLine, forestDensity, heightFn, normalAt, onSurface, pointAlong3, progressAtLength,
+  CONTOUR_LEVELS, GRID, HEIGHT_SCALE, OUTER_HALF, RADIUS, SNOW_LINE, TRAILHEAD_HEIGHT, TREE_LINE, buildHeight, buildTerrain, buildTerrainSteps,
+  buildTrail, campSites, contourLines, descentLine, forestDensity, heightFn, hikerHeight, normalAt, onSurface, pointAlong3, progressAtLength,
   radiusAtHeight, sampleHeight, trailLengthAt, trailPoint, treeSites, turnPositions,
 } from './terrain';
 
@@ -93,6 +93,19 @@ describe('heightfield', () => {
     expect(ny).toBeGreaterThan(0);
   });
 
+  it('builds the same grid when run in slices', () => {
+    const steps = buildTerrainSteps(33, 2);
+    let result = steps.next();
+    let pauses = 0;
+    while (!result.done) {
+      pauses++;
+      result = steps.next();
+    }
+    expect(pauses).toBeGreaterThan(2);
+    expect(result.value).toBe(buildTerrain(33, 2));
+    expect(result.value.heights[16 * 33 + 16]).toBe(1);
+  });
+
   it('a coarser grid samples the same mountain', () => {
     const coarse = buildTerrain(49);
     expect(coarse.heights[24 * 49 + 24]).toBe(1);
@@ -121,11 +134,18 @@ describe('trail', () => {
 
   it('puts the hiker at the build height for any progress', () => {
     for (const p of [0, 0.1, 0.25, 0.5, 0.75, 0.9, 1]) {
-      expect(trailPoint(trail, p).y).toBeCloseTo(buildHeight(p) * HEIGHT_SCALE, 3);
+      expect(trailPoint(trail, p).y).toBeCloseTo(hikerHeight(p) * HEIGHT_SCALE, 3);
+      if (p >= 0.03) expect(buildHeight(p)).toBeCloseTo(hikerHeight(p), 9);
     }
-    expect(buildHeight(0)).toBe(TRAILHEAD_HEIGHT);
+    expect(hikerHeight(0)).toBe(TRAILHEAD_HEIGHT);
+    expect(buildHeight(0)).toBe(0); // nothing is built at the start
     expect(buildHeight(1)).toBe(1);
-    expect(buildHeight(-4)).toBe(TRAILHEAD_HEIGHT);
+    expect(buildHeight(-4)).toBe(0);
+    let previous = -1;
+    for (let p = 0; p <= 1.0001; p += 0.005) {
+      expect(buildHeight(p)).toBeGreaterThanOrEqual(previous);
+      previous = buildHeight(p);
+    }
     expect(trailPoint(trail, 9)).toEqual(trailPoint(trail, 1));
   });
 
@@ -182,7 +202,7 @@ describe('things on the mountain', () => {
     const camps = campSites(terrain);
     expect(camps.map((c) => c.name)).toEqual(['Base Camp', 'High Camp', 'The Ridge']);
     for (const camp of camps) {
-      expect(camp.y).toBeCloseTo(buildHeight(camp.at) * HEIGHT_SCALE, 6);
+      expect(camp.y).toBeCloseTo(hikerHeight(camp.at) * HEIGHT_SCALE, 6);
       expect(onGround(camp)).toBe(true);
       const hiker = trailPoint(trail, camp.at);
       expect(Math.hypot(camp.x - hiker.x, camp.z - hiker.z)).toBeGreaterThan(0.03);

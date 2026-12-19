@@ -19,7 +19,7 @@ describe('view angle', () => {
   });
 
   it('accepts a stored view only when it is two finite numbers', () => {
-    expect(sanitiseView({ yaw: 7, pitch: 0.5 })).toEqual({ yaw: 7 - Math.PI * 2, pitch: 0.5 });
+    expect(sanitiseView({ yaw: 7, pitch: 0.4 })).toEqual({ yaw: 7 - Math.PI * 2, pitch: 0.4 });
     expect(sanitiseView({ yaw: 1, pitch: 99 })).toEqual({ yaw: 1, pitch: PITCH_MAX });
     for (const bad of [null, undefined, 3, 'x', {}, { yaw: 1 }, { yaw: '1', pitch: 0.3 }, { yaw: Infinity, pitch: 0.3 }, []]) {
       expect(sanitiseView(bad)).toBeNull();
@@ -51,6 +51,8 @@ describe('projection', () => {
           const summit = project(c, 0, HEIGHT_SCALE, 0);
           const flagTop = summit.sy - 36 * (c.scale / 400) * summit.k;
           expect(flagTop).toBeGreaterThan(2);
+          // Room for the hiker (about 52 scene units tall at this scale) standing on the summit.
+          expect(summit.sy - 34 * Math.max(0.9, (c.scale / 400) * 1.55) * summit.k).toBeGreaterThan(0);
           expect(summit.sx).toBeCloseTo(width / 2);
           for (let a = 0; a < 6.3; a += 0.4) {
             const p = project(c, RADIUS * Math.sin(a), 0, RADIUS * Math.cos(a));
@@ -61,7 +63,12 @@ describe('projection', () => {
       }
       const c = makeCamera(DEFAULT_VIEW, width, height);
       const tall = c.cy - project(c, 0, HEIGHT_SCALE, 0).sy;
-      if (width / height > 2) expect(tall / height).toBeGreaterThan(0.7);
+      if (width / height > 2) expect(tall / height).toBeGreaterThan(0.68);
+      // The trailhead, where the hiker starts, is inside the picture at every tilt.
+      for (const pitch of [PITCH_MIN, DEFAULT_VIEW.pitch, PITCH_MAX]) {
+        const feet = project(makeCamera({ yaw: 0, pitch }, width, height), 0, 0.05 * HEIGHT_SCALE, 0.6 * RADIUS);
+        expect(feet.sy).toBeLessThan(height - 4);
+      }
       expect(tall / height).toBeLessThan(0.82);
     }
   });

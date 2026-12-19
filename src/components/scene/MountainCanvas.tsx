@@ -8,21 +8,13 @@ import type { ViewAngle } from '../../lib/project3d';
 import { lerp } from '../../lib/random';
 import type { Celebration } from '../../lib/reducer';
 import { buildHeight, descentLine, progressAtLength, trailLengthAt, turnPositions } from '../../lib/terrain';
-import { SCENE_TERRAIN, SCENE_TRAIL, TENT_THRESHOLDS, drawScene, warmScene } from './drawScene';
-import type { Detail, RideFrame, SceneFrame } from './drawScene';
+import { SCENE_TERRAIN, SCENE_TRAIL, TENT_THRESHOLDS, drawScene, onSceneUpdate, warmScene } from './drawScene';
+import type { RideFrame, SceneFrame } from './drawScene';
 
 const rideEase = easePolyInOut.exponent(1.8);
 const DRAG_THRESHOLD = 6;
 const YAW_PER_PIXEL = 0.0085;
 const PITCH_PER_PIXEL = 0.004;
-/** If half-detail frames take longer than this on average, motion drops to quarter detail. */
-const SLOW_FRAME_MS = 17;
-/** How long everything must be still before the full-detail picture is drawn. */
-const SETTLE_MS = 160;
-/** A device that draws the full picture faster than this shows rides in full detail. */
-const FAST_FULL_MS = 20;
-/** A device that takes longer than this for the full picture stays at half detail even at rest. */
-const SLOW_FULL_MS = 130;
 /** The camera only swings round for a ride if the rider would otherwise be this far (radians) off to the side. */
 const RIDE_VIEW_SLACK = 0.45;
 
@@ -44,15 +36,10 @@ interface Live {
   dragging: boolean;
   /** True while a scripted animation (climb, ride, walk back) is running. */
   animating: boolean;
-  lastMotion: number;
-  /** Moving frames drawn so far. */
-  moving: number;
-  /** Typical cost of a full-detail frame, once measured. */
-  fullMs: number;
-  slowMs: number;
+  lastYaw: number;
+  lastPitch: number;
+  lastBuilt: number;
   frames: number;
-  lastMs: number;
-  lastDetail: Detail;
 }
 
 /** True when a saved view is meaningfully different from the default one. */
@@ -74,7 +61,10 @@ interface Props {
 declare global {
   interface Window {
     /** Timing of the scene's canvas draws, for performance checks. */
-    __summitScene?: { frames: number; lastMs: number; averageMs: number; detail: number; yaw: number; pitch: number; riding: boolean };
+    __summitScene?: {
+      frames: number; lastMs: number; detail: number; repainted: boolean; working: boolean; figureVisible: boolean;
+      yaw: number; pitch: number; riding: boolean;
+    };
   }
 }
 
@@ -84,7 +74,7 @@ export function MountainCanvas({ progress, earned, celebration, replay, savedVie
   const live = useRef<Live>({
     built: progress, hiker: trailLengthAt(SCENE_TRAIL, progress), walking: false, ride: null, swing: 0, zoom: 1, floats: [],
     tentAt: TENT_THRESHOLDS.map((at) => (progress + 1e-9 >= at ? 0 : null)),
-    width: 0, height: 0, dpr: 1, dragging: false, animating: false, lastMotion: -1e9, moving: 0, fullMs: 0, slowMs: 0, frames: 0, lastMs: 0, lastDetail: 0,
+    width: 0, height: 0, dpr: 1, dragging: false, animating: false, lastYaw: Number.NaN, lastPitch: Number.NaN, lastBuilt: Number.NaN, frames: 0,
   });
   const [riding, setRiding] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -98,8 +88,7 @@ export function MountainCanvas({ progress, earned, celebration, replay, savedVie
   // ── Painting: at most once per animation frame, and only when something changed ──
   const scheduled = useRef(0);
   const keepAliveUntil = useRef(0);
-  const settleTimer = useRef(0);
-  const requestPaintRef = useRef<() => void>(() => undefined);
+
   const paintNow = useCallback((now: number) => {
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext('2d');
@@ -117,24 +106,19 @@ export function MountainCanvas({ progress, earned, celebration, replay, savedVie
     });
     s.floats = s.floats.filter((f) => now - f.from < DURATION.float);
 
-    // Full detail at rest; half while anything moves; a quarter if this device finds half too slow.
-    const inMotion = s.dragging || s.animating || s.floats.length > 0 || now < keepAliveUntil.current;
-    if (inMotion) s.lastMotion = now;
-    // The full-detail picture is only drawn once things have been still for a moment, so it never interrupts a
-    // gesture that is about to continue.
-    const settling = !inMotion && now - s.lastMotion < SETTLE_MS;
-    if (settling) {
-      window.clearTimeout(settleTimer.current);
-      settleTimer.current = window.setTimeout(requestPaintRef.current, SETTLE_MS + 20);
-    }
-    // A ride does not change the light, so on a device that draws the full picture quickly it is shown in full detail.
-    const rideInFull = s.ride !== null && !s.dragging && s.fullMs > 0 && s.fullMs < FAST_FULL_MS;
-    const detail: Detail = rideInFull ? 0 : inMotion || settling ? (s.slowMs > SLOW_FRAME_MS ? 2 : 1) : s.fullMs > SLOW_FULL_MS ? 1 : 0;
+    // The renderer works out its own level of detail; it only needs to know whether the shot is changing.
+    const yaw = viewRef.current.yaw + s.swing;
+    const pitch = viewRef.current.pitch;
+    const changed = yaw !== s.lastYaw || pitch !== s.lastPitch || s.built !== s.lastBuilt;
+    s.lastYaw = yaw;
+    s.lastPitch = pitch;
+    s.lastBuilt = s.built;
     const frame: SceneFrame = {
+      now,
       width: s.width,
       height: s.height,
       dpr: s.dpr,
-      view: { yaw: viewRef.current.yaw + s.swing, pitch: viewRef.current.pitch },
+      view: { yaw, pitch },
       zoom: s.zoom,
       built: s.built,
       hiker: progressAtLength(SCENE_TRAIL, s.hiker),
@@ -142,25 +126,14 @@ export function MountainCanvas({ progress, earned, celebration, replay, savedVie
       ride: s.ride,
       floats: s.floats.map((f) => ({ text: f.text, age: (now - f.from) / DURATION.float })),
       tentAge: s.tentAt.map((t) => (t === null ? -1 : t === 0 ? Infinity : (now - t) / 1000)),
-      detail,
+      moving: s.dragging || (s.animating && changed),
     };
-    const started = performance.now();
-    const relit = drawScene(ctx, frame);
-    const took = performance.now() - started;
-    // Judge speed from frames drawn while moving, not ones that recomputed the light.
-    if (!relit && detail === 0) s.fullMs = s.fullMs === 0 ? took : s.fullMs * 0.7 + took * 0.3;
-    if (!relit && detail !== 0) {
-      s.moving += 1;
-      // The first few moving frames include warm-up, so they are not counted. A quarter-detail frame is
-      // scaled up to what half detail would cost, so a device that speeds up can return to half detail.
-      const asHalf = detail === 1 ? took : took * 2.2;
-      if (s.moving > 3) s.slowMs = s.slowMs === 0 ? asHalf : s.slowMs * 0.85 + asHalf * 0.15;
-    }
+    const report = drawScene(ctx, frame);
     s.frames += 1;
-    s.lastMs = took;
-    s.lastDetail = detail;
+    if (report.fading) keepAliveUntil.current = Math.max(keepAliveUntil.current, now + 34);
     window.__summitScene = {
-      frames: s.frames, lastMs: took, averageMs: s.slowMs, detail, yaw: normaliseYaw(frame.view.yaw), pitch: frame.view.pitch, riding: s.ride !== null,
+      frames: s.frames, lastMs: report.ms, detail: report.detail, repainted: report.repainted, working: report.working,
+      figureVisible: report.figureVisible, yaw: normaliseYaw(yaw), pitch, riding: s.ride !== null,
     };
   }, []);
 
@@ -172,16 +145,16 @@ export function MountainCanvas({ progress, earned, celebration, replay, savedVie
       if (now < keepAliveUntil.current || live.current.floats.length > 0) requestPaint();
     });
   }, [paintNow]);
-  requestPaintRef.current = requestPaint;
 
-  // Shade the half-detail surface ahead of time, so the first drag does not start with a pause.
+  // The renderer prepares better pictures in the background and says when one is ready to show.
   useEffect(() => {
-    const timer = window.setTimeout(() => warmScene(live.current.built), 400);
+    onSceneUpdate(requestPaint);
+    const timer = window.setTimeout(() => warmScene(live.current.built), 300);
     return () => {
+      onSceneUpdate(null);
       window.clearTimeout(timer);
-      window.clearTimeout(settleTimer.current);
     };
-  }, []);
+  }, [requestPaint]);
 
   // ── Size the canvas to its box and the screen's pixel ratio ──
   useEffect(() => {
@@ -440,6 +413,7 @@ export function MountainCanvas({ progress, earned, celebration, replay, savedVie
     setMoved(false);
     commit(null);
     requestPaint();
+    canvasRef.current?.focus({ preventScroll: true }); // the button is about to disappear; keep focus on the mountain
   };
 
   const percent = percentBuilt(progress);
@@ -448,9 +422,9 @@ export function MountainCanvas({ progress, earned, celebration, replay, savedVie
       <canvas
         ref={canvasRef}
         className={`scene${dragging ? ' is-dragging' : ''}${riding ? ' is-riding' : ''}`}
-        role="img"
+        role="application"
         tabIndex={0}
-        aria-label={`A mountain, ${percent}% built. A hiker stands on the trail ${percent}% of the way to the summit flag.`}
+        aria-label={`Mountain view, ${percent}% built. A hiker stands on the trail ${percent}% of the way to the summit flag.`}
         aria-describedby="scene-help"
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}

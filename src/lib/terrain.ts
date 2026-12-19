@@ -117,6 +117,22 @@ export function buildTerrain(n: number = GRID, half = 1): Terrain {
   return terrain;
 }
 
+/** The same as buildTerrain, pausing every few rows so a big grid can be built in idle time. */
+export function* buildTerrainSteps(n: number, half = 1): Generator<void, Terrain> {
+  const key = `${n}:${half}`;
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const heights = new Float32Array(n * n);
+  const step = (2 * half) / (n - 1);
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) heights[j * n + i] = heightFn(-half + i * step, -half + j * step);
+    if (j % 6 === 5) yield;
+  }
+  const terrain = { n, half, heights };
+  cache.set(key, terrain);
+  return terrain;
+}
+
 /** Height 0–1 at any ground position, interpolated on the grid. */
 export function sampleHeight(terrain: Terrain, x: number, z: number): number {
   const { n, heights } = terrain;
@@ -178,8 +194,8 @@ function pointAt(terrain: Terrain, theta: number, height: number): Pt3 {
   return { x: r * Math.sin(theta), y: clamp01(height) * HEIGHT_SCALE, z: r * Math.cos(theta) };
 }
 
-/** Lowest point of the trail and of every descent: just above the valley floor. */
-export const TRAILHEAD_HEIGHT = 0.012;
+/** Lowest point of the trail and of every descent: where the slope begins to rise out of the valley. */
+export const TRAILHEAD_HEIGHT = 0.05;
 const TRAIL_SAMPLES = 520;
 /** Bearing of the trail at a height fraction: switchbacks across the front face, tightening towards the top. */
 function trailBearing(t: number): number {
@@ -386,7 +402,16 @@ export function contourLines(terrain: Terrain, levels: readonly number[]): Conto
 /** Heights of the strata lines drawn on the built mountain. */
 export const CONTOUR_LEVELS: readonly number[] = [0.08, 0.16, 0.24, 0.32, 0.4, 0.48, 0.56, 0.64, 0.72, 0.8, 0.88, 0.95];
 
-/** Height (0–1) of the build line for a progress of 0–1. */
+/**
+ * Height (0–1) of the build line for a progress of 0–1. It is level with the
+ * hiker, except right at the start, where it sinks to the valley floor so that
+ * nothing at all is built at 0%.
+ */
 export function buildHeight(progress: number): number {
+  return heightForProgress(progress) * smoothstep(0, 0.03, clamp01(progress));
+}
+
+/** Height (0–1) at which the hiker stands for a progress of 0–1. */
+export function hikerHeight(progress: number): number {
   return heightForProgress(progress);
 }

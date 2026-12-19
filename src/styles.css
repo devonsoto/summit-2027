@@ -135,11 +135,13 @@ input[type='range'] { width: 100%; accent-color: var(--accent-ink); min-height: 
 .hero { position: relative; background: var(--snow); --focus: #ffd3ad; }
 .hero { --scene-h: clamp(250px, 36vw, 450px); }
 .scene { display: block; width: 100%; height: var(--scene-h); background: var(--night); }
-.hero-top { position: absolute; inset: 0 0 auto 0; display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; padding: clamp(0.9rem, 2.5vw, 1.75rem) clamp(1rem, 4vw, 3rem); color: var(--snow); pointer-events: none; }
-.hero h1 { font-size: clamp(1.5rem, 1rem + 2.4vw, 2.6rem); letter-spacing: -0.02em; text-shadow: 0 1px 12px rgba(8, 18, 38, 0.6); }
+.hero-top { position: absolute; inset: 0 0 auto 0; display: flex; justify-content: space-between; align-items: flex-start; gap: 0.75rem; padding: clamp(0.6rem, 2vw, 1.4rem) clamp(0.6rem, 3.2vw, 2.4rem); color: var(--snow); pointer-events: none; }
+/* The title and the progress read-out each sit on a dark plate, so they stay legible over a sunrise sky as well as a night one. */
+.hero h1, .hero-percent { padding: 0.35rem 0.8rem 0.45rem; border-radius: 12px; background: rgba(5, 11, 26, 0.8); }
+.hero h1 { font-size: clamp(1.4rem, 1rem + 2.2vw, 2.4rem); letter-spacing: -0.02em; }
 .hero h1 span { color: #ffb37a; font-style: italic; }
-.hero-percent { display: grid; justify-items: end; gap: 0.1rem; font-size: 0.9rem; letter-spacing: 0.04em; text-shadow: 0 1px 10px rgba(8, 18, 38, 0.8); white-space: nowrap; }
-.hero-next { font-size: 0.8rem; opacity: 0.92; }
+.hero-percent { display: grid; justify-items: end; gap: 0.1rem; font-size: 0.9rem; letter-spacing: 0.04em; white-space: nowrap; }
+.hero-next { font-size: 0.8rem; }
 .hero-percent strong { font-family: var(--serif); font-size: 1.5em; }
 /* Toasts sit beside the peak on wide screens and below the scene on narrow ones, so they never hide the ride. */
 .hero-toast { position: absolute; left: clamp(1rem, 4vw, 3rem); top: clamp(4.6rem, 9vw, 6.2rem); width: min(21rem, 34vw); pointer-events: none; display: grid; gap: 0.5rem; justify-items: start; }
@@ -156,7 +158,8 @@ input[type='range'] { width: 100%; accent-color: var(--accent-ink); min-height: 
 .hero-toast .toast-hint { font-size: 0.75rem; color: var(--ink-soft); }
 .hero-toast strong { font-family: var(--serif); font-size: 1.15rem; color: var(--accent-ink); }
 .hero-toast span { font-size: 0.92rem; overflow-wrap: anywhere; }
-.hero-action { position: absolute; left: 50%; bottom: 6.6rem; transform: translateX(-50%); }
+/* Bottom-left of the scene, clear of the trail. */
+.hero-action { position: absolute; left: clamp(0.6rem, 3.2vw, 2.4rem); top: calc(var(--scene-h) - 3.6rem); }
 .hero-action .button { box-shadow: 0 6px 20px -6px rgba(8, 18, 38, 0.7); white-space: nowrap; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(-10px) scale(0.96); } to { opacity: 1; transform: none; } }
 
@@ -371,7 +374,8 @@ button.day:hover { background: rgba(20, 32, 58, 0.08); }
 @media (max-width: 640px) {
   .stats { grid-template-columns: repeat(2, 1fr); }
   .hero-percent { font-size: 0.8rem; }
-  .hero-action { bottom: 9.5rem; }
+  .hero-action { top: calc(var(--scene-h) - 3.1rem); }
+  .hero-action .button { min-height: 2.4rem; padding: 0.35rem 0.8rem; font-size: 0.85rem; }
   .nav button { padding-inline: 0.65rem; }
   .ifthen-row { grid-template-columns: 1fr auto; }
   .ifthen-row .field:first-child { grid-column: 1 / -1; }
@@ -486,7 +490,7 @@ main > section { animation: view-in var(--dur-base) var(--ease-out); }
   .scene-reset { min-height: 2rem; padding: 0.2rem 0.65rem; }
   .camps li { grid-template-columns: 1.6rem 1fr; }
   .camps li .muted { grid-column: 2; }
-  .hero-next { font-size: 0.72rem; }
+  .hero-next { font-size: 0.78rem; }
 }
 
 /* ── Sport psychology: mental plan and athlete examples ──── */

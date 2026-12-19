@@ -12,7 +12,7 @@ export interface ViewAngle {
 }
 
 export const PITCH_MIN = 0.12;
-export const PITCH_MAX = 0.5;
+export const PITCH_MAX = 0.45;
 export const DEFAULT_VIEW: ViewAngle = { yaw: 0, pitch: 0.25 };
 /** How strongly near things are enlarged; 0 would be a flat (orthographic) view. */
 export const PERSPECTIVE = 0.16;
@@ -59,8 +59,8 @@ export interface Camera extends ViewAngle {
   cosPitch: number;
 }
 
-/** Share of the viewport's height that the peak fills. */
-export const PEAK_SHARE = 0.75;
+/** Share of the viewport's height that the peak fills. The rest is headroom for the flag and for the hiker when he stands on the summit. */
+export const PEAK_SHARE = 0.72;
 
 /**
  * Frame the mountain: the peak fills about three quarters of the height from
@@ -76,7 +76,8 @@ export function makeCamera(view: ViewAngle, width: number, height: number, zoom 
     yaw,
     pitch,
     cx: width / 2,
-    cy: height * 0.86 + (zoom - 1) * base * HEIGHT_SCALE,
+    // Tilting down shows more ground, so the anchor rises a little to keep the foot of the trail in view.
+    cy: height * (0.86 - 0.24 * (Math.sin(pitch) - Math.sin(DEFAULT_VIEW.pitch))) + (zoom - 1) * base * HEIGHT_SCALE,
     scale,
     sinYaw: Math.sin(yaw),
     cosYaw: Math.cos(yaw),
