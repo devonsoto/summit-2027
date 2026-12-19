@@ -25,7 +25,7 @@ import {
   CONTOUR_LEVELS, GRID, HEIGHT_SCALE, OUTER_HALF, RADIUS, buildHeight, buildTerrain, buildTerrainSteps, buildTrail,
   campSites, contourLines, pointAlong3, sampleHeight, trailPoint, treeSites,
 } from '../../lib/terrain';
-import type { CampSite, Pt3, Terrain, TreeSite } from '../../lib/terrain';
+import type { CampSite, Pt3, Terrain, Trail, TreeSite } from '../../lib/terrain';
 
 export type RidePhase = 'ready' | 'ride' | 'stop';
 
@@ -76,6 +76,8 @@ export interface SceneReport {
   ms: number;
   /** True when the terrain had to be repainted this frame (false when the stored picture was reused). */
   repainted: boolean;
+  /** Of `ms`, the time spent repainting the terrain (0 when it was reused). */
+  terrainMs: number;
   /** True while a cross-fade is running: keep painting. */
   fading: boolean;
   /** True while a better picture is being prepared in the background. */
@@ -86,13 +88,31 @@ export interface SceneReport {
 
 const NODES: readonly number[] = [GRID, (GRID - 1) / 2 + 1, (GRID - 1) / 4 + 1];
 const peakTerrain = (detail: Detail): Terrain => buildTerrain(NODES[detail]!);
+/* (Grids are built in slices by relight() before they are ever asked for here, so these calls only look them up.) */
 const landTerrain = (detail: Detail): Terrain => buildTerrain(NODES[detail]!, OUTER_HALF);
 
-/** The trail, camps, trees and contours are all placed on the half-detail surface, which is quick to build. */
-const BASE = peakTerrain(1);
+/**
+ * The trail, camps, trees and contours are all placed on the half-detail
+ * surface. It is built in the background straight after the page loads, so
+ * nothing here runs while the page itself is starting up.
+ */
 const BUCKETS = (NODES[1]! - 1) / 2;
-const TRAIL = buildTrail(BASE);
-const CAMP_SITES = campSites(BASE);
+interface Base {
+  terrain: Terrain;
+  trail: Trail;
+  camps: CampSite[];
+}
+let base: Base | null = null;
+
+/** True once the mountain is ready to be drawn (a moment after load). */
+export function sceneReady(): boolean {
+  return base !== null;
+}
+/** The surface things stand on, and the trail up it. Only available once sceneReady() is true. */
+export function sceneBase(): Base {
+  if (!base) throw new Error('The scene is not ready yet');
+  return base;
+}
 
 type Fixed =
   | { kind: 'tree'; tree: TreeSite; inside: boolean }
@@ -107,23 +127,33 @@ const bucketOf = (x: number, z: number): number => {
   return j * BUCKETS + i;
 };
 
-/** Things fixed to the mountain, sorted into the bucket they stand in. The trail is there from the first frame. */
+/** Things fixed to the mountain, sorted into the bucket they stand in. */
 const FIXED: Fixed[][] = Array.from({ length: BUCKETS * BUCKETS }, () => []);
 /** Goes up when more fixed things arrive, so stored pictures made without them are repainted. */
 let fixedVersion = 1;
-{
-  TRAIL.points.forEach((p, k) => {
-    if (k % 2 === 0) FIXED[bucketOf(p.x, p.z)]!.push({ kind: 'dot', p, t: k / (TRAIL.points.length - 1) });
+
+/** Everything needed for a first picture: the surface, the trail on it, and the light at quarter detail. */
+function* boot(built: number): Generator<void, void> {
+  const terrain = yield* buildTerrainSteps(NODES[1]!);
+  const trail = buildTrail(terrain);
+  yield;
+  trail.points.forEach((p, k) => {
+    if (k % 2 === 0) FIXED[bucketOf(p.x, p.z)]!.push({ kind: 'dot', p, t: k / (trail.points.length - 1) });
   });
   FIXED[bucketOf(0, 0)]!.push({ kind: 'flag' });
-  const head = TRAIL.points[0]!;
-  const sign = { x: head.x - 0.09, y: sampleHeight(BASE, head.x - 0.09, head.z) * HEIGHT_SCALE, z: head.z };
+  const head = trail.points[0]!;
+  const sign = { x: head.x - 0.09, y: sampleHeight(terrain, head.x - 0.09, head.z) * HEIGHT_SCALE, z: head.z };
   FIXED[bucketOf(sign.x, sign.z)]!.push({ kind: 'sign', p: sign });
+  yield;
+  yield* relight(2, lightKey(built));
+  base = { terrain, trail, camps: campSites(terrain) };
+  listener?.();
 }
 
 /** Contour rings and trees take longer to work out, so they are added in idle time after the first frame. */
 function* addScenery(): Generator<void, void> {
-  for (const line of contourLines(BASE, CONTOUR_LEVELS)) {
+  const { terrain } = sceneBase();
+  for (const line of contourLines(terrain, CONTOUR_LEVELS)) {
     for (const ring of line.rings) {
       for (let k = 1; k < ring.length; k++) {
         const a = ring[k - 1]!;
@@ -134,7 +164,7 @@ function* addScenery(): Generator<void, void> {
     }
     yield;
   }
-  for (const tree of treeSites(BASE)) FIXED[bucketOf(tree.x, tree.z)]!.push({ kind: 'tree', tree, inside: Math.hypot(tree.x, tree.z) < RADIUS });
+  for (const tree of treeSites(terrain)) FIXED[bucketOf(tree.x, tree.z)]!.push({ kind: 'tree', tree, inside: Math.hypot(tree.x, tree.z) < RADIUS });
   fixedVersion += 1;
 }
 
@@ -223,7 +253,7 @@ function buildRing(built: number): { a: Pt3; b: Pt3 }[] {
   if (ringCache.key === key) return ringCache.segments;
   const segments: { a: Pt3; b: Pt3 }[] = [];
   if (key > 0 && key < 2000) {
-    for (const line of contourLines(BASE, [buildHeight(key / 2000)])) {
+    for (const line of contourLines(sceneBase().terrain, [buildHeight(key / 2000)])) {
       for (const ring of line.rings) {
         for (let k = 1; k < ring.length; k++) {
           const a = ring[k - 1]!;
@@ -266,13 +296,14 @@ export function inView(camera: Camera, x: number, y: number, z: number): boolean
   const dx = camera.sinYaw * camera.cosPitch;
   const dy = camera.sinPitch;
   const dz = camera.cosYaw * camera.cosPitch;
+  const ground = sceneBase().terrain;
   for (let t = 0.02; t < 1.7; t += 0.02) {
     const qy = y + dy * t;
     if (qy > HEIGHT_SCALE) return true;
     const qx = x + dx * t;
     const qz = z + dz * t;
     if (qx * qx + qz * qz > 1.4) return true;
-    if (sampleHeight(BASE, qx, qz) * HEIGHT_SCALE > qy + 0.004) return false;
+    if (sampleHeight(ground, qx, qz) * HEIGHT_SCALE > qy + 0.004) return false;
   }
   return true;
 }
@@ -409,6 +440,8 @@ interface Shot {
   yaw: number;
   pitch: number;
   built: number;
+  /** Camera zoom. Stored pictures are always made at 1 and scaled when shown. */
+  zoom: number;
 }
 const shotKey = (s: Shot): string =>
   `${s.width}x${s.height}@${s.dpr}|${s.yaw.toFixed(4)}|${s.pitch.toFixed(4)}|${Math.round(clamp01(s.built) * 2000)}`;
@@ -430,11 +463,11 @@ function bufferFor(n: number, slot: number): { px: Float32Array; py: Float32Arra
  */
 function* paintTerrain(ctx: CanvasRenderingContext2D, shot: Shot, detail: Detail, light: Lit, slot: number): Generator<void, void> {
   const { width, height, dpr, built } = shot;
-  const camera = makeCamera({ yaw: shot.yaw, pitch: shot.pitch }, width, height, 1);
+  const camera = makeCamera({ yaw: shot.yaw, pitch: shot.pitch }, width, height, shot.zoom);
   const sky = skyFor(built);
   const { sun, land, peak } = light;
   const haze = parseColor(sky.haze);
-  const unit = camera.scale / 400;
+  const unit = camera.scale / shot.zoom / 400;
   const { cosYaw, sinYaw } = camera;
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -871,7 +904,7 @@ function improve(shot: Shot, key: string): void {
       yield* addScenery();
     }
     // Half detail first if the screen is still showing the quarter-detail first frame, then full.
-    const targets: Detail[] = front && front.detail === 2 ? [1, 0] : [0];
+    const targets: Detail[] = !front || front.key !== key || front.detail === 2 ? [1, 0] : [0];
     for (const detail of targets) {
       const light = yield* relight(detail, lightKey(shot.built));
       work = pictureFor(work, shot);
@@ -897,7 +930,7 @@ function improve(shot: Shot, key: string): void {
 
 /** Start working out the half-detail light ahead of the first drag (no effect once it exists). */
 export function warmScene(built: number): void {
-  if (lit[1] || job) return;
+  if (!base || lit[1] || job) return;
   const id = ++jobSerial;
   jobKey = 'warm';
   job = {
@@ -911,12 +944,12 @@ export function warmScene(built: number): void {
 
 /** The most detail whose light is ready and which this device can paint within a frame. */
 function movingDetail(): Detail {
-  for (const detail of [0, 1] as const) {
-    if (!lit[detail]) continue;
-    const known = paintMs[detail] || (detail === 0 ? paintMs[1] * 4.3 || paintMs[2] * 12 : paintMs[2] * 3.4);
-    if (known > 0 && known <= FRAME_BUDGET_MS) return detail;
-    if (known === 0 && detail === 1) return 1; // never measured: try it once
-  }
+  // Costs that have not been measured are estimated from the level below, so a slow device never has to
+  // find out the hard way with one very long frame.
+  const half = paintMs[1] || paintMs[2] * 2.3 || Infinity;
+  const full = paintMs[0] || half * 4.3;
+  if (lit[0] && full <= FRAME_BUDGET_MS) return 0;
+  if (lit[1] && half <= FRAME_BUDGET_MS) return 1;
   return 2;
 }
 
@@ -924,49 +957,85 @@ function movingDetail(): Detail {
 export function drawScene(ctx: CanvasRenderingContext2D, frame: SceneFrame): SceneReport {
   const started = performance.now();
   const { width, height, dpr, built } = frame;
-  const shot: Shot = { width, height, dpr, yaw: frame.view.yaw, pitch: frame.view.pitch, built };
+  const shot: Shot = { width, height, dpr, yaw: frame.view.yaw, pitch: frame.view.pitch, built, zoom: 1 };
   const key = shotKey(shot);
   let repainted = false;
+  let terrainMs = 0;
+  let shown: Detail = front?.detail ?? 2;
 
-  if (!front || front.key !== key) {
-    // The camera or the build height changed: paint the terrain now, at a detail this device can keep up with.
+  if (!base) {
+    // Nothing is ready yet: show the sky, and get the mountain ready in the background.
+    const sky = skyFor(built);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const gradient = ctx.createLinearGradient(0, 0, 0, height * 0.72);
+    for (const stop of sky.stops) gradient.addColorStop(stop.offset, stop.color);
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, width, height);
+    if (!job) {
+      jobKey = 'boot';
+      job = { id: ++jobSerial, steps: boot(built) };
+      schedule();
+    }
+    return { detail: 2, ms: performance.now() - started, repainted: false, terrainMs: 0, fading: false, working: true, figureVisible: true };
+  }
+  const { trail: TRAIL, camps: CAMP_SITES } = base;
+
+  const stored = front !== null && front.key === key;
+  if (!stored && job && jobKey !== 'warm' && !jobKey.startsWith(`${key}|`)) {
+    // Background work on a shot that is no longer wanted.
+    job = null;
+    jobKey = '';
+    jobSerial += 1;
+  }
+
+  /** Paint the terrain straight onto the screen, at a detail this device can keep up with. */
+  const paintNow = (): void => {
     const detail = movingDetail();
     const light = detail === 2 ? quarterLight(lightKey(built)) : lit[detail]!;
-    front = pictureFor(front, shot);
-    const target = front.canvas.getContext('2d');
-    if (target) {
-      const before = performance.now();
-      const steps = paintTerrain(target, shot, detail, light, 0);
-      while (!steps.next().done);
-      const took = performance.now() - before;
-      paintMs[detail] = paintMs[detail] === 0 ? took : paintMs[detail]! * 0.8 + took * 0.2;
-    }
-    front = { canvas: front.canvas, key, detail, light: light.key, fixed: fixedVersion };
-    fadeFrom = -1e9;
+    const before = performance.now();
+    const steps = paintTerrain(ctx, { ...shot, zoom: frame.zoom }, detail, light, 0);
+    while (!steps.next().done);
+    terrainMs = performance.now() - before;
+    paintMs[detail] = paintMs[detail] === 0 ? terrainMs : paintMs[detail]! * 0.8 + terrainMs * 0.2;
+    // While painting at quarter detail, let the estimate for half drift towards what quarter suggests.
+    if (detail === 2 && paintMs[1] > 0) paintMs[1] = paintMs[1] * 0.85 + terrainMs * 2.3 * 0.15;
+    shown = detail;
     repainted = true;
-    if (job && jobKey !== 'warm') {
-      job = null;
-      jobKey = '';
-      jobSerial += 1;
-    }
-  }
-  const stale = front.detail !== 0 || front.light !== lightKey(built) || front.fixed !== fixedVersion;
-  if (stale && !frame.moving) improve(shot, key);
+  };
 
-  // ── Put the terrain on screen (scaled about the summit when the camera has zoomed in for a ride) ──
   const camera = makeCamera(frame.view, width, height, frame.zoom);
-  const z = frame.zoom;
-  const base = camera.scale / z;
-  const restY = camera.cy - (z - 1) * base * HEIGHT_SCALE;
-  const place = (): void => ctx.setTransform(dpr * z, 0, 0, dpr * z, dpr * camera.cx * (1 - z), dpr * (restY * (1 - z) + (z - 1) * base * HEIGHT_SCALE));
-  const fade = clamp01((frame.now - fadeFrom) / FADE_MS);
-  ctx.globalAlpha = 1;
-  place();
-  if (fade < 1 && back && back.key === key) {
-    ctx.drawImage(back.canvas, 0, 0, width, height);
-    ctx.globalAlpha = fade * fade * (3 - 2 * fade);
+  let fade = 1;
+  if (!stored) {
+    // No stored picture of this shot. While the shot keeps changing there is no point storing one; once it
+    // holds still, a full-detail picture is prepared in the background and faded in when it is ready.
+    paintNow();
+    if (!frame.moving) improve(shot, key);
+  } else {
+    const picture = front!;
+    fade = clamp01((frame.now - fadeFrom) / FADE_MS);
+    const z = frame.zoom;
+    const rest = camera.scale / z;
+    const restY = camera.cy - (z - 1) * rest * HEIGHT_SCALE;
+    const place = (): void =>
+      ctx.setTransform(dpr * z, 0, 0, dpr * z, dpr * camera.cx * (1 - z), dpr * (restY * (1 - z) + (z - 1) * rest * HEIGHT_SCALE));
+    ctx.globalAlpha = 1;
+    if (fade < 1) {
+      // Cross-fade from what was there before: the previous stored picture if there is one, else a fresh quick paint.
+      if (back && back.key === key) {
+        place();
+        ctx.drawImage(back.canvas, 0, 0, width, height);
+      } else {
+        paintNow();
+      }
+      ctx.globalAlpha = fade * fade * (3 - 2 * fade);
+    }
+    // Stored pictures are made at a zoom of 1 and scaled about the summit when the camera has moved in for a ride.
+    place();
+    ctx.drawImage(picture.canvas, 0, 0, width, height);
+    shown = picture.detail;
+    const stale = picture.detail !== 0 || picture.light !== lightKey(built) || picture.fixed !== fixedVersion;
+    if (stale && !frame.moving) improve(shot, key);
   }
-  ctx.drawImage(front.canvas, 0, 0, width, height);
   ctx.globalAlpha = 1;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.setLineDash([]);
@@ -1189,9 +1258,8 @@ export function drawScene(ctx: CanvasRenderingContext2D, frame: SceneFrame): Sce
     ctx.globalAlpha = 1;
   }
 
-  return { detail: front.detail, ms: performance.now() - started, repainted, fading: fade < 1, working: job !== null, figureVisible };
+  return { detail: shown, ms: performance.now() - started, repainted, terrainMs, fading: fade < 1, working: job !== null, figureVisible };
 }
 
 /** Progress thresholds of the three tented camps, in slot order. */
 export const TENT_THRESHOLDS: readonly number[] = CAMPS.slice(1, 4).map((camp) => camp.at);
-export { TRAIL as SCENE_TRAIL, BASE as SCENE_TERRAIN };

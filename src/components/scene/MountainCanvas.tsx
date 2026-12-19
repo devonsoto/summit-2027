@@ -8,7 +8,7 @@ import type { ViewAngle } from '../../lib/project3d';
 import { lerp } from '../../lib/random';
 import type { Celebration } from '../../lib/reducer';
 import { buildHeight, descentLine, progressAtLength, trailLengthAt, turnPositions } from '../../lib/terrain';
-import { SCENE_TERRAIN, SCENE_TRAIL, TENT_THRESHOLDS, drawScene, onSceneUpdate, warmScene } from './drawScene';
+import { TENT_THRESHOLDS, drawScene, onSceneUpdate, sceneBase, sceneReady, warmScene } from './drawScene';
 import type { RideFrame, SceneFrame } from './drawScene';
 
 const rideEase = easePolyInOut.exponent(1.8);
@@ -20,7 +20,7 @@ const RIDE_VIEW_SLACK = 0.45;
 
 interface Live {
   built: number;
-  /** Distance the hiker has walked along the trail. */
+  /** Distance the hiker has walked along the trail (-1 until the trail exists; he is then placed at `built`). */
   hiker: number;
   walking: boolean;
   ride: (RideFrame & { big: boolean }) | null;
@@ -62,7 +62,7 @@ declare global {
   interface Window {
     /** Timing of the scene's canvas draws, for performance checks. */
     __summitScene?: {
-      frames: number; lastMs: number; detail: number; repainted: boolean; working: boolean; figureVisible: boolean;
+      frames: number; lastMs: number; terrainMs: number; detail: number; repainted: boolean; working: boolean; figureVisible: boolean;
       yaw: number; pitch: number; riding: boolean;
     };
   }
@@ -72,10 +72,11 @@ export function MountainCanvas({ progress, earned, celebration, replay, savedVie
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewRef = useRef<ViewAngle>(savedView ?? DEFAULT_VIEW);
   const live = useRef<Live>({
-    built: progress, hiker: trailLengthAt(SCENE_TRAIL, progress), walking: false, ride: null, swing: 0, zoom: 1, floats: [],
+    built: progress, hiker: -1, walking: false, ride: null, swing: 0, zoom: 1, floats: [],
     tentAt: TENT_THRESHOLDS.map((at) => (progress + 1e-9 >= at ? 0 : null)),
     width: 0, height: 0, dpr: 1, dragging: false, animating: false, lastYaw: Number.NaN, lastPitch: Number.NaN, lastBuilt: Number.NaN, frames: 0,
   });
+  const [ready, setReady] = useState(sceneReady);
   const [riding, setRiding] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [moved, setMoved] = useState(() => isTurned(savedView));
@@ -106,6 +107,8 @@ export function MountainCanvas({ progress, earned, celebration, replay, savedVie
     });
     s.floats = s.floats.filter((f) => now - f.from < DURATION.float);
 
+    const trail = sceneReady() ? sceneBase().trail : null;
+    if (trail && s.hiker < 0) s.hiker = trailLengthAt(trail, s.built);
     // The renderer works out its own level of detail; it only needs to know whether the shot is changing.
     const yaw = viewRef.current.yaw + s.swing;
     const pitch = viewRef.current.pitch;
@@ -121,7 +124,7 @@ export function MountainCanvas({ progress, earned, celebration, replay, savedVie
       view: { yaw, pitch },
       zoom: s.zoom,
       built: s.built,
-      hiker: progressAtLength(SCENE_TRAIL, s.hiker),
+      hiker: trail ? progressAtLength(trail, s.hiker) : s.built,
       stride: s.walking ? s.hiker : null,
       ride: s.ride,
       floats: s.floats.map((f) => ({ text: f.text, age: (now - f.from) / DURATION.float })),
@@ -132,7 +135,7 @@ export function MountainCanvas({ progress, earned, celebration, replay, savedVie
     s.frames += 1;
     if (report.fading) keepAliveUntil.current = Math.max(keepAliveUntil.current, now + 34);
     window.__summitScene = {
-      frames: s.frames, lastMs: report.ms, detail: report.detail, repainted: report.repainted, working: report.working,
+      frames: s.frames, lastMs: report.ms, terrainMs: report.terrainMs, detail: report.detail, repainted: report.repainted, working: report.working,
       figureVisible: report.figureVisible, yaw: normaliseYaw(yaw), pitch, riding: s.ride !== null,
     };
   }, []);
@@ -148,7 +151,10 @@ export function MountainCanvas({ progress, earned, celebration, replay, savedVie
 
   // The renderer prepares better pictures in the background and says when one is ready to show.
   useEffect(() => {
-    onSceneUpdate(requestPaint);
+    onSceneUpdate(() => {
+      if (sceneReady()) setReady(true);
+      requestPaint();
+    });
     const timer = window.setTimeout(() => warmScene(live.current.built), 300);
     return () => {
       onSceneUpdate(null);
@@ -199,6 +205,15 @@ export function MountainCanvas({ progress, earned, celebration, replay, savedVie
   // ── The script: climb to the new height, then (for a goal or race) drop in, stop, and walk back up ──
   useEffect(() => {
     const s = live.current;
+    if (!ready) {
+      // The mountain is still being prepared; it will be drawn at this height as soon as it is.
+      s.built = progress;
+      handledSeq.current = seq;
+      handledReplay.current = replay;
+      return;
+    }
+    const { trail: SCENE_TRAIL, terrain: SCENE_TERRAIN } = sceneBase();
+    if (s.hiker < 0) s.hiker = trailLengthAt(SCENE_TRAIL, s.built);
     const target = trailLengthAt(SCENE_TRAIL, progress);
     const settle = () => {
       s.built = progress;
@@ -306,7 +321,7 @@ export function MountainCanvas({ progress, earned, celebration, replay, savedVie
       s.animating = false;
       cancelAnimationFrame(frameId);
     };
-  }, [progress, seq, replay, skip, big, paintNow, requestPaint]);
+  }, [progress, seq, replay, skip, big, ready, paintNow, requestPaint]);
 
   // ── Escape ends a ride early (a click on the mountain does too, see below) ──
   useEffect(() => {
