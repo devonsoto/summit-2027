@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { Step } from '../data/research';
 import { YEAR_END, YEAR_START, formatShort, isIn2027 } from '../lib/dates';
@@ -9,6 +9,7 @@ import { useStore } from '../state/store';
 import { CATEGORIES } from '../types';
 import type { Category, Goal, GoalType, IfThen, Milestone, Motive, YMD } from '../types';
 import { IconChevronLeft, IconChevronRight, IconPlus, IconTrash } from './Icons';
+import { ConfidencePicker } from './ConfidencePicker';
 import { Modal } from './Modal';
 import { PrinciplePanel } from './PrinciplePanel';
 
@@ -46,8 +47,6 @@ interface Draft {
   confidence: number | null;
 }
 
-const STEP_KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'];
-
 const blankIfThen = (): IfThen => ({ id: newId(), situation: '', action: '' });
 const blankMilestone = (date: YMD | '' = ''): Milestone => ({ id: newId(), title: '', date, done: false, doneAt: null });
 
@@ -71,6 +70,12 @@ export function GoalWizard({ initialDeadline, onClose }: Props) {
     control: '', notControl: '', bestOutcome: '', obstacle: '', ifThens: [blankIfThen()], milestones: [blankMilestone()], confidence: null,
   }));
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((d) => ({ ...d, [key]: value }));
+
+  // Each step starts at its top, whatever the last one was scrolled to.
+  const formRef = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    formRef.current?.closest('.modal-body')?.scrollTo({ top: 0, behavior: 'instant' });
+  }, [index]);
 
   const info = STEPS[index]!;
   const isLast = index === STEPS.length - 1;
@@ -154,9 +159,24 @@ export function GoalWizard({ initialDeadline, onClose }: Props) {
       title={info.title}
       eyebrow={`New goal · Step ${index + 1} of ${STEPS.length}`}
       size="large"
+      tall
       onClose={requestClose}
+      footer={
+        <div className="wizard-nav">
+          <button type="button" className="button" onClick={() => goTo(index - 1)} disabled={index === 0}>
+            <IconChevronLeft /> Back
+          </button>
+          <span className="spacer" />
+          {index > 0 && !isLast && (
+            <button type="button" className="link-button wizard-later" onClick={save}>Save now, finish later</button>
+          )}
+          <button type="submit" form="gw-form" className="button button-primary">
+            {isLast ? 'Save goal' : <>Next <IconChevronRight /></>}
+          </button>
+        </div>
+      }
     >
-      <form className="wizard" onSubmit={onSubmit} noValidate>
+      <form id="gw-form" ref={formRef} className="wizard" onSubmit={onSubmit} noValidate>
         <ol className="wizard-progress" aria-label="Steps">
           {STEPS.map((s, i) => (
             <li key={s.step} className={i === index ? 'is-current' : i < index ? 'is-done' : undefined} aria-current={i === index ? 'step' : undefined}>
@@ -173,7 +193,7 @@ export function GoalWizard({ initialDeadline, onClose }: Props) {
             <div className="field">
               <label htmlFor="gw-title">Goal</label>
               <input
-                id="gw-title" type="text" value={draft.title} maxLength={200} autoFocus required
+                id="gw-title" type="text" value={draft.title} maxLength={200} data-autofocus required
                 placeholder="e.g. Finish my first 70.3"
                 aria-invalid={showErrors && !!titleError} aria-describedby={showErrors && titleError ? 'gw-title-err' : undefined}
                 onChange={(e) => set('title', e.target.value)}
@@ -358,26 +378,7 @@ export function GoalWizard({ initialDeadline, onClose }: Props) {
 
         {index === 6 && (
           <div className="stack">
-            <div className="field">
-              <label htmlFor="gw-confidence">
-                Confidence: <strong>{draft.confidence === null ? 'not rated yet' : `${draft.confidence} out of 10`}</strong>
-              </label>
-              <input
-                id="gw-confidence" type="range" min={1} max={10} step={1} value={draft.confidence ?? CONFIDENCE_FLOOR}
-                aria-valuetext={draft.confidence === null ? 'Not rated yet' : `${draft.confidence} out of 10`}
-                onChange={(e) => set('confidence', Number(e.target.value))}
-                onPointerDown={() => { if (draft.confidence === null) set('confidence', CONFIDENCE_FLOOR); }}
-                onKeyDown={(e) => {
-                  // The first arrow or page key on an unrated slider records the value it is resting on.
-                  // Tab and every other key leave it unrated; Home and End act natively (1 and 10).
-                  if (draft.confidence === null && STEP_KEYS.includes(e.key)) {
-                    e.preventDefault();
-                    set('confidence', CONFIDENCE_FLOOR);
-                  }
-                }}
-              />
-              <div className="range-scale" aria-hidden="true"><span>1</span><span>{CONFIDENCE_FLOOR}</span><span>10</span></div>
-            </div>
+            <ConfidencePicker name="gw-confidence" value={draft.confidence} onChange={(value) => set('confidence', value)} />
             {lowConfidence && (
               <div className="callout callout-warm" role="status">
                 <p>
@@ -417,22 +418,6 @@ export function GoalWizard({ initialDeadline, onClose }: Props) {
             </div>
           </div>
         )}
-
-        <div className="wizard-nav">
-          <button type="button" className="button" onClick={() => goTo(index - 1)} disabled={index === 0}>
-            <IconChevronLeft /> Back
-          </button>
-          <span className="spacer" />
-          {index > 0 && !isLast && (
-            <button type="button" className="button button-quiet" onClick={save}>Save now, finish later</button>
-          )}
-          {index > 0 && !isLast && (
-            <button type="button" className="button" onClick={() => goTo(index + 1)}>Skip</button>
-          )}
-          <button type="submit" className="button button-primary">
-            {isLast ? 'Save goal' : <>Next <IconChevronRight /></>}
-          </button>
-        </div>
       </form>
     </Modal>
   );

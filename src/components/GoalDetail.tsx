@@ -8,6 +8,7 @@ import { useUi } from '../state/ui';
 import { CATEGORIES } from '../types';
 import type { Category, Goal, GoalType, Motive } from '../types';
 import { IconArchive, IconCheck, IconPlus, IconTrash, IconUndo } from './Icons';
+import { ConfidencePicker } from './ConfidencePicker';
 import { ConfirmDialog, Modal } from './Modal';
 
 export function GoalDetail({ goalId, onClose }: { goalId: string; onClose: () => void }) {
@@ -251,17 +252,7 @@ export function GoalDetail({ goalId, onClose }: { goalId: string; onClose: () =>
 
         <section aria-labelledby={id('conf-h')}>
           <h3 id={id('conf-h')}>Confidence</h3>
-          <div className="field">
-            <label htmlFor={id('conf')}>
-              <strong>{goal.confidence === null ? 'Not rated yet' : `${goal.confidence} out of 10`}</strong>
-            </label>
-            <input
-              id={id('conf')} type="range" min={1} max={10} step={1} value={goal.confidence ?? CONFIDENCE_FLOOR}
-              aria-valuetext={goal.confidence === null ? 'Not rated yet' : `${goal.confidence} out of 10`}
-              onChange={(e) => update({ confidence: Number(e.target.value) })}
-            />
-            <div className="range-scale" aria-hidden="true"><span>1</span><span>{CONFIDENCE_FLOOR}</span><span>10</span></div>
-          </div>
+          <ConfidencePicker name={id('conf')} value={goal.confidence} onChange={(value) => update({ confidence: value })} />
           {goal.confidence !== null && goal.confidence < CONFIDENCE_FLOOR && (
             <p className="callout callout-warm">Below {CONFIDENCE_FLOOR}: shrink the goal or add a nearer first milestone, then rate it again.</p>
           )}
