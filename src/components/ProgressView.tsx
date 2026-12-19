@@ -84,7 +84,7 @@ export function ProgressView() {
             </tfoot>
           </table>
           <div>
-            <button type="button" className="button button-quiet" onClick={() => setView('checkin')}>Go to this week’s check-in</button>
+            <button type="button" className="button" onClick={() => setView('checkin')}>Go to this week’s check-in</button>
           </div>
         </div>
       </div>

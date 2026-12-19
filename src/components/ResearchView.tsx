@@ -13,7 +13,7 @@ export function ResearchView() {
     <section aria-labelledby="research-h">
       <div className="view-head">
         <div>
-          <h2 id="research-h">The research</h2>
+          <h2 id="research-h">Research</h2>
           <p className="muted">
             The ideas this app is built on, each with its source and a note on how well it is supported. They are grouped by whether the thinker is historical or still living.
           </p>

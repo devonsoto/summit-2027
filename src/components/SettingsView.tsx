@@ -90,10 +90,10 @@ export function SettingsView() {
           <p>Your plan lives in this browser on this device. Download a backup now and then, and use it to move the plan to another browser or phone.</p>
           <div className="button-row">
             <button type="button" className="button button-primary" onClick={exportJson}>
-              <IconDownload /> Export JSON
+              <IconDownload /> Download backup
             </button>
             <button type="button" className="button" onClick={() => fileInput.current?.click()}>
-              <IconUpload /> Import JSON
+              <IconUpload /> Restore from backup
             </button>
             <input ref={fileInput} type="file" accept="application/json,.json" className="visually-hidden" tabIndex={-1} aria-label="Choose a backup file to import" onChange={(e) => void onFile(e)} />
           </div>

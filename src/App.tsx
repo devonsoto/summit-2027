@@ -21,7 +21,7 @@ const NAV: { view: View; label: string; icon: typeof IconTarget }[] = [
   { view: 'calendar', label: 'Calendar', icon: IconCalendar },
   { view: 'checkin', label: 'Check-in', icon: IconNotebook },
   { view: 'progress', label: 'Progress', icon: IconMountain },
-  { view: 'research', label: 'The research', icon: IconBook },
+  { view: 'research', label: 'Research', icon: IconBook },
   { view: 'settings', label: 'Settings', icon: IconGear },
 ];
 
@@ -73,7 +73,7 @@ function Shell() {
         {loadWarning && <p className="callout callout-warm" role="alert">{loadWarning}</p>}
         {saveFailed && (
           <p className="callout callout-warm" role="alert">
-            Your last change could not be saved to this browser’s storage. Export a backup from Settings so nothing is lost.
+            Your last change could not be saved to this browser’s storage. Download a backup from Settings so nothing is lost.
           </p>
         )}
         {view === 'goals' && <GoalsView />}

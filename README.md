@@ -6,7 +6,7 @@ Built with Vite, React, TypeScript and D3 (modular packages: `d3-shape`, `d3-sca
 
 ## Features
 
-- **Goals** set through seven short steps, each backed by an entry on "The research" page, which also has a sport-psychology section.
+- **Goals** set through seven short steps, each backed by an entry on "Research" page, which also has a sport-psychology section.
 - **Races** with A / B / C priority, a countdown to the next one, and results.
 - **Calendar** of all of 2027 on one page, with fresh-start dates marked.
 - **Weekly check-in**: four questions, one per ISO week.
@@ -14,7 +14,7 @@ Built with Vite, React, TypeScript and D3 (modular packages: `d3-shape`, `d3-sca
 - **Mental plan for each race**: optional notes for six moments (weeks before, race week, race morning, during, when it hurts, after), each with collapsible guidance drawn from sport-psychology research. A race with a written "when it hurts" plan is marked "Mental plan ready". That section carries a plain safety note: it is about the ordinary discomfort of hard effort, not a reason to push through warning signs.
 - **The descent**: a carved snowboard run for each goal achieved or race finished (skip it with Escape or a click; it is replaced by a plain state change when your device asks for reduced motion).
 - **Progress**: an elevation profile chart of planned versus earned points across the year, readable by keyboard, with a table underneath.
-- **Backups**: export and import as JSON. Backups from the first version of the app still load.
+- **Backups**: "Download backup" and "Restore from backup" in Settings (a JSON file). Backups from the first version of the app still load.
 
 The thinking behind the motion and feedback is written up in [`docs/DESIGN_NOTES.md`](docs/DESIGN_NOTES.md).
 
@@ -70,7 +70,7 @@ The constants live in `src/lib/points.ts`. The mountain is built in proportion t
 
 ### Goals
 
-"New goal" opens seven short steps: name it, why it matters, what is in your control, best outcome and main obstacle, if–then plans, milestones, and a confidence check. Only the title and deadline are required. Each step has a "Why this step" panel whose content comes from `src/data/research.ts`; the same entries are listed in full on "The research" page. No research claim, name or citation is written in the UI code. The same holds for the sport-psychology guidance, which comes from `src/data/sportPsych.ts`; athlete examples there are paraphrased with a source link and shown under the study of the same technique.
+"New goal" opens seven short steps: name it, why it matters, what is in your control, best outcome and main obstacle, if–then plans, milestones, and a confidence check. Only the title and deadline are required. Each step has a "Why this step" panel whose content comes from `src/data/research.ts`; the same entries are listed in full on "Research" page. No research claim, name or citation is written in the UI code. The same holds for the sport-psychology guidance, which comes from `src/data/sportPsych.ts`; athlete examples there are paraphrased with a source link and shown under the study of the same technique.
 
 Skipped steps stay visible: each goal shows how many of the seven steps are in good shape and what is still thin.
 
@@ -84,7 +84,7 @@ One check-in per ISO week. 2027 has 52 ISO weeks; week 1 starts on Monday 4 Janu
 
 ### Your data
 
-Saved under the `summit-2027:data` key in `localStorage`, with a schema version (`src/lib/storage.ts` validates and migrates it). The current schema is version 2, which records when each race was finished; version 1 data is migrated on load, and a completed item that has no date falls back to its planned date. Use *Settings → Export JSON* for a backup, and *Import JSON* to restore it or move to another device. Clearing the browser's site data deletes the plan, so keep a backup.
+Saved under the `summit-2027:data` key in `localStorage`, with a schema version (`src/lib/storage.ts` validates and migrates it). The current schema is version 2, which records when each race was finished; version 1 data is migrated on load, and a completed item that has no date falls back to its planned date. Use *Settings → Download backup* for a backup, and *Restore from backup* to restore it or move to another device. Clearing the browser's site data deletes the plan, so keep a backup.
 
 ## Project layout
 
