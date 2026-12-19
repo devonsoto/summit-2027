@@ -4,6 +4,7 @@ import { DURATION, prefersReducedMotion } from '../lib/motion';
 import { percentBuilt } from '../lib/points';
 import { useStore } from '../state/store';
 import { MountainScene } from './MountainScene';
+import { SyncChip } from './SyncChip';
 
 export function Hero() {
   const { elevation, celebration, campReached, streak } = useStore();
@@ -54,6 +55,7 @@ export function Hero() {
           <span className="hero-next">
             {upcoming ? `${upcoming.name} in ${toNext} ${toNext === 1 ? 'pt' : 'pts'}` : 'Summit reached'}
           </span>
+          <SyncChip />
         </p>
       </div>
 

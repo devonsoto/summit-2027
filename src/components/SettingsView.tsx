@@ -8,7 +8,10 @@ import { useStore } from '../state/store';
 import { emptyData } from '../types';
 import type { AppData } from '../types';
 import { IconDownload, IconTrash, IconUpload } from './Icons';
+import { InstallApp } from './InstallApp';
 import { ConfirmDialog } from './Modal';
+import { SettingsStorageNote, SyncReplaceNote } from './SyncNotes';
+import { SyncSettings } from './SyncSettings';
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 const MAX_IMPORT_BYTES = 5_000_000;
@@ -80,11 +83,13 @@ export function SettingsView() {
       <div className="view-head">
         <div>
           <h2 id="settings-h">Settings</h2>
-          <p className="muted">Everything is stored in this browser only. Nothing is sent anywhere.</p>
+          <SettingsStorageNote />
         </div>
       </div>
 
       <div className="settings-grid">
+        <SyncSettings />
+        <InstallApp />
         <div className="card stack">
           <h3>Backup</h3>
           <p>Your plan lives in this browser on this device. Download a backup now and then, and use it to move the plan to another browser or phone.</p>
@@ -171,6 +176,7 @@ export function SettingsView() {
         >
           <p>The file contains {summary(pendingImport)}.</p>
           <p>It will replace what is in this browser now: {summary(data)}. This cannot be undone.</p>
+          <SyncReplaceNote />
         </ConfirmDialog>
       )}
 
@@ -188,6 +194,7 @@ export function SettingsView() {
           }}
         >
           <p>This deletes {summary(data)} from this browser, and the mountain goes back to a blueprint. This cannot be undone.</p>
+          <SyncReplaceNote />
         </ConfirmDialog>
       )}
     </section>

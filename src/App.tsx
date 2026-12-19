@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AppExtras } from './components/AppExtras';
 import { CalendarView, DayPanel } from './components/CalendarView';
 import { CheckInView } from './components/CheckInView';
 import { GoalDetail } from './components/GoalDetail';
@@ -11,6 +12,7 @@ import { RaceForm } from './components/RaceForm';
 import { RacesView } from './components/RacesView';
 import { ResearchView } from './components/ResearchView';
 import { SettingsView } from './components/SettingsView';
+import { FooterStorageNote } from './components/SyncNotes';
 import { StoreProvider, useStore } from './state/store';
 import { UiContext } from './state/ui';
 import type { Overlay, Ui, View } from './state/ui';
@@ -86,7 +88,7 @@ function Shell() {
       </main>
 
       <footer className="site-foot">
-        <p>Summit 2027 · your plan is stored only in this browser.</p>
+        <FooterStorageNote />
       </footer>
 
       {overlay?.kind === 'goal-wizard' && (
@@ -107,7 +109,9 @@ function Shell() {
 export default function App() {
   return (
     <StoreProvider>
-      <Shell />
+      <AppExtras>
+        <Shell />
+      </AppExtras>
     </StoreProvider>
   );
 }
