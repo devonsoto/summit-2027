@@ -88,7 +88,7 @@ export const SPORT_PRINCIPLES: SportPrinciple[] = [
         athlete: 'Jude Bellingham',
         sport: 'Football',
         note:
-          'After a home win he told his club\u2019s channel that he walks the pitch beforehand and pictures the game, the grass and the positions he will take up, a habit he says he has had throughout his career and that leaves him calmer going in.',
+          'He told his club\u2019s channel that he likes to visualise the match beforehand, including the pitch, the grass and his positions, that he has done so throughout his career, and that it leaves him calmer going in.',
         sourceTitle:
           'Real Madrid official site — "Bellingham: \u2018He marcado dos buenos goles gracias al juego de equipo\u2019"',
         sourceDate: '7 October 2023',
@@ -99,18 +99,18 @@ export const SPORT_PRINCIPLES: SportPrinciple[] = [
         athlete: 'Cristiano Ronaldo',
         sport: 'Football',
         note:
-          'On a podcast he said that before matches he pictures moments such as arriving at the stadium, the warm-up and the game itself, because rehearsing them in advance makes him feel readier when they come.',
+          'According to WHOOP\u2019s write-up of the podcast episode, he pictures moments such as arriving at the stadium, the warm-up and the game itself before matches, because rehearsing them in advance makes him feel readier when they come.',
         sourceTitle:
           'WHOOP Podcast — "How Cristiano Ronaldo trains, recovers, and stays at the top"',
         sourceDate: 'Originally published May 15, 2024',
         url: 'https://www.whoop.com/au/en/thelocker/podcast-272-cristiano-ronaldo-the-worlds-best-footballer-like-youve-never/',
-        kind: 'own-words',
+        kind: 'reported',
       },
       {
         athlete: 'Kristian Blummenfelt',
         sport: 'Triathlon',
         note:
-          'Ahead of the Paris 2024 Games he said he visualises winning the race, in particular the finish line.',
+          'Ahead of the Paris 2024 Games he said he visualises winning the race, in particular the finish line. That is picturing the outcome, whereas the how-to above recommends rehearsing the process.',
         sourceTitle:
           'Olympics.com — "Kristian Blummenfelt exclusive: \u2018In one way you have to be robotic\u2019"',
         url: 'https://olympics.com/en/news/kristian-blummenfelt-exclusive-tour-de-france-olympics-legacy-gold',
@@ -131,19 +131,19 @@ export const SPORT_PRINCIPLES: SportPrinciple[] = [
       'Rupprecht, A., Tran, U., & Gröpel, P. (2024). The effectiveness of pre-performance routines in sports: A meta-analysis. International Review of Sport and Exercise Psychology, 17(1), 39–64. (Published online 2021.)',
     url: 'https://doi.org/10.1080/1750984X.2021.1944271',
     evidenceNote:
-      'Based on 112 effect sizes: a small gain in before-and-after studies (0.31) and moderate gains in experiments under low pressure (g = 0.64) and under pressure (g = 0.70). The benefit showed most clearly in self-paced skills with a few seconds to prepare, such as a serve, putt or kick, so its use for a race start is an extension of the evidence.',
+      'Based on 112 effect sizes: a small gain in before-and-after studies (standardised mean change 0.31) and moderate gains in experiments under low pressure (g = 0.64) and under pressure (g = 0.70). The studies are mostly of skills with a few seconds to prepare, such as a serve, putt or kick, so using a routine for a race start is this app\u2019s extension of the evidence, not a finding of the meta-analysis.',
     moments: ['weeks-before', 'race-morning'],
     examples: [
       {
         athlete: 'Cristiano Ronaldo',
         sport: 'Football',
         note:
-          'He said the deep breath he takes before a free kick or penalty is a deliberate habit that settles him and brings his heart rate down, and that he practises it in training so it is there in matches.',
+          'According to WHOOP\u2019s write-up of the podcast episode, the deep breath he takes before a free kick or penalty is a deliberate habit that settles him, and one he practises in training so it is there in matches.',
         sourceTitle:
           'WHOOP Podcast — "How Cristiano Ronaldo trains, recovers, and stays at the top"',
         sourceDate: 'Originally published May 15, 2024',
         url: 'https://www.whoop.com/au/en/thelocker/podcast-272-cristiano-ronaldo-the-worlds-best-footballer-like-youve-never/',
-        kind: 'own-words',
+        kind: 'reported',
       },
     ],
   },
@@ -218,7 +218,7 @@ export const SPORT_PRINCIPLES: SportPrinciple[] = [
         athlete: 'Eliud Kipchoge',
         sport: 'Marathon running',
         note:
-          'An article about his sub-two-hour marathon reports him explaining his smile as a way to prompt his mind to help his legs when it hurts.',
+          'An article about his sub-two-hour marathon reports that he once said smiling and being happy can trigger the mind to feel the legs.',
         sourceTitle:
           'South China Morning Post — "Why Eliud Kipchoge smiles during sub-two hour marathon – the science behind the historic grin" (Mark Agnew)',
         url: 'https://www.scmp.com/sport/outdoor/trail-running/article/3032776/why-eliud-kipchoge-smiles-during-sub-two-hour-marathon',

@@ -9,7 +9,7 @@ import { PRIORITIES, RACE_STATUSES, RACE_TYPES } from '../types';
 import type { Priority, Race, RaceStatus, RaceType, YMD } from '../types';
 import { IconTrash } from './Icons';
 import { ConfirmDialog, Modal } from './Modal';
-import { MomentGuidance } from './SportPsych';
+import { MomentGuidance, SafetyNote } from './SportPsych';
 
 export const STATUS_LABEL: Record<RaceStatus, string> = {
   planned: 'Planned',
@@ -172,6 +172,7 @@ export function RaceForm({ raceId, initialDate, onClose }: Props) {
               <div className="field" key={moment}>
                 <label htmlFor={`rf-mp-${moment}`}>{label}</label>
                 <p className="help" id={`rf-mp-${moment}-help`}>{prompt}</p>
+                {moment === 'when-it-hurts' && <SafetyNote />}
                 <textarea
                   id={`rf-mp-${moment}`} rows={2} maxLength={2000} aria-describedby={`rf-mp-${moment}-help`}
                   value={race.mentalPlan?.[moment] ?? ''}

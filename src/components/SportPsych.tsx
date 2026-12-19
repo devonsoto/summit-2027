@@ -83,6 +83,18 @@ export function AthleteDisclaimer() {
   return <p className="callout disclaimer">{ATHLETE_DISCLAIMER}</p>;
 }
 
+/**
+ * Fixed safety wording for anything about pushing through discomfort. It is the
+ * app's own notice, not a research claim, so it is written here and not in the data file.
+ */
+export function SafetyNote() {
+  return (
+    <p className="callout callout-warm safety" role="note">
+      This is for the ordinary discomfort of hard effort. Sharp or worsening pain, chest pain, dizziness, confusion or feeling faint are reasons to stop and get help. This app does not give medical advice.
+    </p>
+  );
+}
+
 /** Collapsible guidance for one moment of a race: the research first, any athlete example beneath it. */
 export function MomentGuidance({ moment, label }: { moment: RaceMoment; label: string }) {
   const principles = sportPrinciplesFor(moment);
@@ -93,6 +105,7 @@ export function MomentGuidance({ moment, label }: { moment: RaceMoment; label: s
         What helps here
         <span className="muted"> · {principles.length === 1 ? '1 technique' : `${principles.length} techniques`} for {label.toLowerCase()}</span>
       </summary>
+      {moment === 'when-it-hurts' && <SafetyNote />}
       {momentHasExamples(moment) && <AthleteDisclaimer />}
       <div className="why-list">
         {principles.map((p) => (
