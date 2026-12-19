@@ -883,10 +883,15 @@ function pump(): void {
   if (job) schedule();
 }
 
+/** A message channel gives a fresh task with no delay; nested timers are held back by several milliseconds each. */
+const channel = typeof MessageChannel === 'undefined' ? null : new MessageChannel();
+if (channel) channel.port1.onmessage = pump;
+
 function schedule(): void {
   if (pumping) return;
   pumping = true;
-  setTimeout(pump, 0);
+  if (channel) channel.port2.postMessage(0);
+  else setTimeout(pump, 0);
 }
 
 let sceneryQueued = false;
@@ -988,12 +993,12 @@ export function drawScene(ctx: CanvasRenderingContext2D, frame: SceneFrame): Sce
     jobSerial += 1;
   }
 
-  /** Paint the terrain straight onto the screen, at a detail this device can keep up with. */
-  const paintNow = (): void => {
+  /** Paint the terrain in one go, at a detail this device can keep up with. */
+  const paintNow = (target: CanvasRenderingContext2D, zoom: number): Lit => {
     const detail = movingDetail();
     const light = detail === 2 ? quarterLight(lightKey(built)) : lit[detail]!;
     const before = performance.now();
-    const steps = paintTerrain(ctx, { ...shot, zoom: frame.zoom }, detail, light, 0);
+    const steps = paintTerrain(target, { ...shot, zoom }, detail, light, 0);
     while (!steps.next().done);
     terrainMs = performance.now() - before;
     paintMs[detail] = paintMs[detail] === 0 ? terrainMs : paintMs[detail]! * 0.8 + terrainMs * 0.2;
@@ -1001,36 +1006,38 @@ export function drawScene(ctx: CanvasRenderingContext2D, frame: SceneFrame): Sce
     if (detail === 2 && paintMs[1] > 0) paintMs[1] = paintMs[1] * 0.85 + terrainMs * 2.3 * 0.15;
     shown = detail;
     repainted = true;
+    return light;
   };
 
   const camera = makeCamera(frame.view, width, height, frame.zoom);
   let fade = 1;
-  if (!stored) {
-    // No stored picture of this shot. While the shot keeps changing there is no point storing one; once it
-    // holds still, a full-detail picture is prepared in the background and faded in when it is ready.
-    paintNow();
-    if (!frame.moving) improve(shot, key);
+  if (!stored && frame.moving) {
+    // The shot is changing every frame: paint straight onto the screen. Storing a picture that will be thrown
+    // away on the next frame would cost more than painting it.
+    paintNow(ctx, frame.zoom);
   } else {
+    if (!stored) {
+      // The shot has just come to rest. Paint it once into a stored picture, so the frames that follow (a ride,
+      // a tent going up) only have to copy it, and the full-detail version gets the time it needs.
+      const picture = pictureFor(front, shot);
+      const target = picture.canvas.getContext('2d');
+      const light = target ? paintNow(target, 1) : quarterLight(lightKey(built));
+      front = { canvas: picture.canvas, key, detail: shown, light: light.key, fixed: fixedVersion };
+      fadeFrom = -1e9;
+    }
     const picture = front!;
-    fade = clamp01((frame.now - fadeFrom) / FADE_MS);
+    fade = back && back.key === key ? clamp01((frame.now - fadeFrom) / FADE_MS) : 1;
+    // Stored pictures are made at a zoom of 1 and scaled about the summit when the camera has moved in for a ride.
     const z = frame.zoom;
     const rest = camera.scale / z;
     const restY = camera.cy - (z - 1) * rest * HEIGHT_SCALE;
-    const place = (): void =>
-      ctx.setTransform(dpr * z, 0, 0, dpr * z, dpr * camera.cx * (1 - z), dpr * (restY * (1 - z) + (z - 1) * rest * HEIGHT_SCALE));
+    ctx.setTransform(dpr * z, 0, 0, dpr * z, dpr * camera.cx * (1 - z), dpr * (restY * (1 - z) + (z - 1) * rest * HEIGHT_SCALE));
     ctx.globalAlpha = 1;
-    if (fade < 1) {
-      // Cross-fade from what was there before: the previous stored picture if there is one, else a fresh quick paint.
-      if (back && back.key === key) {
-        place();
-        ctx.drawImage(back.canvas, 0, 0, width, height);
-      } else {
-        paintNow();
-      }
+    if (fade < 1 && back) {
+      // Cross-fade from the picture that was showing.
+      ctx.drawImage(back.canvas, 0, 0, width, height);
       ctx.globalAlpha = fade * fade * (3 - 2 * fade);
     }
-    // Stored pictures are made at a zoom of 1 and scaled about the summit when the camera has moved in for a ride.
-    place();
     ctx.drawImage(picture.canvas, 0, 0, width, height);
     shown = picture.detail;
     const stale = picture.detail !== 0 || picture.light !== lightKey(built) || picture.fixed !== fixedVersion;
