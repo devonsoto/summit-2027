@@ -233,7 +233,7 @@ describe('migrate', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const { data } = result;
-    expect(data.version).toBe(2);
+    expect(data.version).toBe(SCHEMA_VERSION);
     expect(data.goals[0]?.achievedAt).toBe('2027-06-30');
     expect(data.goals[0]?.milestones.map((m) => m.doneAt)).toEqual(['2027-03-01', '2027-06-30', '2027-03-20', null]);
     expect(data.goals[0]).toMatchObject({ motive: '', notControl: '' });
@@ -286,5 +286,36 @@ describe('loadData / saveData', () => {
     expect(saveData(sample, throwingStorage)).toBe(false);
     expect(loadData(null).data).toEqual(emptyData());
     expect(saveData(sample, null)).toBe(false);
+  });
+});
+
+describe('schema 3', () => {
+  it('is the current version', () => {
+    expect(SCHEMA_VERSION).toBe(3);
+  });
+
+  it('loads a version 2 plan unchanged apart from the version number, mental plans included', () => {
+    const v2 = {
+      version: 2,
+      goals: [],
+      races: [{
+        id: 'r1', name: 'IRONMAN 70.3 Boulder', date: '2027-06-12', type: 'Triathlon', distance: '70.3', location: 'Boulder', priority: 'A',
+        goalTime: '', goalId: null, status: 'planned', resultTime: '', notes: '', finishedAt: null,
+        mentalPlan: { 'when-it-hurts': 'Relax the face, next aid station' },
+      }],
+      checkIns: [],
+      settings: { birthday: null, campsSeen: 0 },
+    };
+    const result = parseAppData(v2);
+    expect(result.ok).toBe(true);
+    const data = (result as { ok: true; data: AppData }).data;
+    expect(data.version).toBe(3);
+    expect(data.races[0]?.mentalPlan?.['when-it-hurts']).toBe('Relax the face, next aid station');
+  });
+
+  it('refuses a version 4 plan without touching it', () => {
+    const v4 = { version: 4, goals: [], races: [], checkIns: [], settings: { birthday: null, campsSeen: 0 } };
+    const result = migrate(v4);
+    expect(result.ok).toBe(false);
   });
 });

@@ -78,6 +78,7 @@ export function migrate(raw: unknown): { ok: true; raw: Rec } | { ok: false; err
   }
   let current: Rec = { ...raw, version };
   if (version === 1) current = migrateV1toV2(current);
+  // 2 -> 3 changes no data: version 3 only adds the optional Race.mentalPlan.
   return { ok: true, raw: { ...current, version: SCHEMA_VERSION } };
 }
 

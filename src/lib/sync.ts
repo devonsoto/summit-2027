@@ -93,9 +93,21 @@ export function canonicalJson(value: unknown): string {
   return `{${parts.join(',')}}`;
 }
 
+/**
+ * Fingerprints ignore a plan's schema number: plans with the same content
+ * match whatever version they are labelled, so a schema bump that changes no
+ * data (2 -> 3) is not mistaken for an edit and does not raise a conflict.
+ * The number is pinned to 2, not dropped, so fingerprints saved by schema-2
+ * builds still match.
+ */
+const FINGERPRINT_SCHEMA = 2;
+
 /** A short, stable fingerprint of a document (53-bit hash plus length); used only to notice change. */
 export function fingerprint(value: unknown): string {
-  const text = canonicalJson(value);
+  const pinned = value !== null && typeof value === 'object' && !Array.isArray(value) && 'version' in value
+    ? { ...(value as Record<string, unknown>), version: FINGERPRINT_SCHEMA }
+    : value;
+  const text = canonicalJson(pinned);
   let h1 = 0xdeadbeef;
   let h2 = 0x41c6ce57;
   for (let i = 0; i < text.length; i++) {

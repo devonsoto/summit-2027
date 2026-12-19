@@ -1438,3 +1438,71 @@ describe('after an upload that did not move updated_at, sync backs off and then 
     expect(a.data.goals.map((g) => g.id)).toEqual(['a', 'g2', 'g3']);
   });
 });
+
+describe('schema 3 upgrade (no data change from 2)', () => {
+  const v2doc = { version: 2, goals: [{ id: 'g1', title: 'TEST: run 3 times a week', deadline: '2027-03-31' }], races: [], checkIns: [], settings: { birthday: null, campsSeen: 0 } };
+
+  it('fingerprints a plan the same at schema 2 and 3, and matches what a schema-2 build saved', () => {
+    // Computed by the schema-2 build (commit 973b5d4) for this exact document.
+    const legacy = '1falbraym2o.4i';
+    expect(fingerprint(v2doc)).toBe(legacy);
+    expect(fingerprint({ ...v2doc, version: 3 })).toBe(legacy);
+    expect(fingerprint({ ...v2doc, version: 3, goals: [] })).not.toBe(legacy);
+  });
+
+  it('a device that synced under schema 2 neither asks, backs up nor uploads after the upgrade', async () => {
+    const server = new FakeServer();
+    const plan = withGoal(withGoal(emptyData(), 'g1'), 'g2');
+    const asV2 = { ...plan, version: 2 };
+    const stamp = server.put(USER, asV2, 2);
+    const parsed = parseAppData(asV2);
+    expect(parsed.ok).toBe(true);
+    const local = (parsed as { ok: true; data: AppData }).data;
+    expect(local.version).toBe(3);
+    const a = device(server, local);
+    // The bookkeeping exactly as a schema-2 build left it after syncing that row.
+    writeMeta(a.storage, { ...readMeta(a.storage), userId: USER, lastSyncedRemoteUpdatedAt: stamp, syncedFingerprint: fingerprint(asV2) });
+    await a.engine.start();
+    expect(server.log).toEqual(['select']);
+    expect(a.state).toMatchObject({ phase: 'idle', pending: false, message: null });
+    expect(a.backups).toEqual([]);
+    expect(a.data).toEqual(local);
+    expect(server.rows.get(USER)).toMatchObject({ updated_at: stamp, schema_version: 2 });
+  });
+
+  it('an edit made under schema 2 that had not uploaded yet still uploads after the upgrade, without asking', async () => {
+    const server = new FakeServer();
+    const syncedV2 = { ...withGoal(emptyData(), 'g1'), version: 2 };
+    const stamp = server.put(USER, syncedV2, 2);
+    const editedV2 = { ...withGoal(withGoal(emptyData(), 'g1'), 'offline-edit'), version: 2 };
+    const local = (parseAppData(editedV2) as { ok: true; data: AppData }).data;
+    const a = device(server, local);
+    // A schema-2 build synced, then recorded an edit it never managed to send.
+    const meta = { ...readMeta(a.storage), userId: USER, lastSyncedRemoteUpdatedAt: stamp, syncedFingerprint: fingerprint(syncedV2) };
+    writeMeta(a.storage, noteLocalChange(meta, fingerprint(editedV2), 'local-old'));
+    await a.engine.start();
+    expect(a.state.phase).not.toBe('ask');
+    expect(a.backups).toEqual([]);
+    const row = server.rows.get(USER)!;
+    expect((parseAppData(row.data) as { ok: true; data: AppData }).data.goals.map((g) => g.id)).toEqual(['g1', 'offline-edit']);
+    expect(row.schema_version).toBe(3);
+  });
+
+  it('the next real edit uploads at schema 3, which a schema-2 build then refuses', async () => {
+    const server = new FakeServer();
+    const asV2 = { ...withGoal(emptyData(), 'g1'), version: 2 };
+    const stamp = server.put(USER, asV2, 2);
+    const local = (parseAppData(asV2) as { ok: true; data: AppData }).data;
+    const a = device(server, local);
+    writeMeta(a.storage, { ...readMeta(a.storage), userId: USER, lastSyncedRemoteUpdatedAt: stamp, syncedFingerprint: fingerprint(asV2) });
+    await a.engine.start();
+    a.edit(withGoal(local, 'g2'));
+    await afterDebounce();
+    const row = server.rows.get(USER)!;
+    expect(row.schema_version).toBe(3);
+    expect((row.data as { version: number }).version).toBe(3);
+    // An old build's parser: anything above 2 is refused with nothing changed.
+    expect(SCHEMA_VERSION).toBe(3);
+    expect(row.schema_version > 2).toBe(true);
+  });
+});

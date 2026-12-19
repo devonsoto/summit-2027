@@ -107,7 +107,12 @@ export interface Settings {
   campsSeen: number;
 }
 
-export const SCHEMA_VERSION = 2;
+/**
+ * 3: adds the optional `Race.mentalPlan`. No data change from 2; the bump makes
+ * an older (schema 2) build refuse a newer synced copy or backup instead of
+ * loading it and silently dropping the field it does not know.
+ */
+export const SCHEMA_VERSION = 3;
 
 export interface AppData {
   version: typeof SCHEMA_VERSION;

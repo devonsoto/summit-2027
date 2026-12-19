@@ -84,7 +84,7 @@ One check-in per ISO week. 2027 has 52 ISO weeks; week 1 starts on Monday 4 Janu
 
 ### Your data
 
-Saved under the `summit-2027:data` key in `localStorage`, with a schema version (`src/lib/storage.ts` validates and migrates it). The current schema is version 2, which records when each race was finished; version 1 data is migrated on load, and a completed item that has no date falls back to its planned date. Use *Settings → Download backup* for a backup, and *Restore from backup* to restore it or move to another device. Clearing the browser's site data deletes the plan, so keep a backup.
+Saved under the `summit-2027:data` key in `localStorage`, with a schema version (`src/lib/storage.ts` validates and migrates it). The current schema is version 3. Version 2 recorded when each race was finished; version 3 adds each race's optional mental plan and changes no existing data. It was bumped so that an older copy of the app (for example one still cached on another device) refuses a version 3 plan instead of loading it and dropping the mental plans. Version 1 and 2 data are migrated on load, and a completed item that has no date falls back to its planned date. Use *Settings → Download backup* for a backup, and *Restore from backup* to restore it or move to another device. Clearing the browser's site data deletes the plan, so keep a backup.
 
 ## Sync across devices (optional)
 
