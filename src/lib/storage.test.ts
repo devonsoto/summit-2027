@@ -175,20 +175,11 @@ describe('parseAppData', () => {
     expect(seen(4, weeks(1))).toBe(4);
   });
 
-  it('keeps a saved view angle when it is usable, and loads fine without one', () => {
-    const withView = (view: unknown) => {
+  it('ignores a view angle inside the plan: the angle is kept under its own key, not in the plan', () => {
+    for (const view of [{ yaw: 1.5, pitch: 0.4 }, 'left', null, { yaw: Number.NaN }]) {
       const result = parseAppData({ ...emptyData(), settings: { birthday: null, campsSeen: 0, view } });
-      return result.ok ? result.data.settings : 'error';
-    };
-    expect(withView({ yaw: 1.5, pitch: 0.4 })).toEqual({ birthday: null, campsSeen: 0, view: { yaw: 1.5, pitch: 0.4 } });
-    expect(withView({ yaw: -1, pitch: 9 })).toMatchObject({ view: { yaw: Math.PI * 2 - 1, pitch: 0.5 } });
-    for (const bad of [undefined, null, 'left', 4, { yaw: 'a', pitch: 1 }, { yaw: Number.NaN, pitch: 0.3 }, []]) {
-      expect(withView(bad)).toEqual({ birthday: null, campsSeen: 0 });
+      expect(result.ok && result.data.settings).toEqual({ birthday: null, campsSeen: 0 });
     }
-    // A version 2 backup written before the view existed is unchanged by a round trip.
-    expect(parseJson(serialise(sample))).toEqual({ ok: true, data: sample });
-    const turned = { ...sample, settings: { ...sample.settings, view: { yaw: 2, pitch: 0.5 } } };
-    expect(parseJson(serialise(turned))).toEqual({ ok: true, data: turned });
   });
 
   it('keeps a race\'s mental plan when it is usable, and loads races without one unchanged', () => {

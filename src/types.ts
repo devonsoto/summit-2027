@@ -105,8 +105,6 @@ export interface Settings {
   birthday: string | null;
   /** Highest camp (0 Trailhead … 4 Summit) already announced, so each camp is announced once. */
   campsSeen: number;
-  /** The angle the mountain was last left at; absent or null means the default view. */
-  view?: { yaw: number; pitch: number } | null;
 }
 
 export const SCHEMA_VERSION = 2;

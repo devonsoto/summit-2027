@@ -2,12 +2,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CAMPS, nextCamp } from '../lib/camps';
 import { DURATION, prefersCoarsePointer, prefersReducedMotion } from '../lib/motion';
 import { percentBuilt } from '../lib/points';
+import type { ViewAngle } from '../lib/project3d';
+import { loadView, saveView } from '../lib/viewStore';
 import { useStore } from '../state/store';
 import { MountainCanvas } from './scene/MountainCanvas';
 
 export function Hero() {
-  const { elevation, celebration, campReached, streak, data, dispatch } = useStore();
-  const onViewChange = useCallback((view: { yaw: number; pitch: number } | null) => dispatch({ type: 'settings/update', patch: { view: view ?? undefined } }), [dispatch]);
+  const { elevation, celebration, campReached, streak } = useStore();
+  // The angle is remembered on this device under its own key; it is not part of the plan.
+  const [savedView] = useState(() => loadView());
+  const onViewChange = useCallback((view: ViewAngle | null) => void saveView(view), []);
   const [replay, setReplay] = useState(0);
   // The celebration toast shows from the render in which it arrives until its timer dismisses it.
   const [dismissedSeq, setDismissedSeq] = useState(0);
@@ -67,7 +71,7 @@ export function Hero() {
         earned={elevation.earned}
         celebration={celebration}
         replay={replay}
-        savedView={data.settings.view ?? null}
+        savedView={savedView}
         onViewChange={onViewChange}
       />
       <div className="hero-top">

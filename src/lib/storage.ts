@@ -6,7 +6,6 @@ import { normaliseBirthday } from './calendar';
 import { CAMPS, campIndexFor } from './camps';
 import { WEEKS_IN_2027, isIn2027, isValidYMD, weekEnd2027 } from './dates';
 import { computeElevation } from './points';
-import { sanitiseView } from './project3d';
 import { sanitiseMentalPlan } from './sportPsych';
 import { newId } from './ids';
 
@@ -254,8 +253,6 @@ export function parseAppData(input: unknown): ParseResult {
     birthday: normaliseBirthday(settings.birthday),
     campsSeen: Math.max(claimed, campIndexFor(computeElevation(data).progress)),
   };
-  const view = sanitiseView(settings.view);
-  if (view) data.settings.view = view;
   return { ok: true, data };
 }
 
