@@ -1,0 +1,28 @@
+/* Installed-app extras: safe-area padding, the install card and the update prompt.
+   Uses the custom properties defined in styles.css; nothing in styles.css is edited.
+
+   index.html asks for `viewport-fit=cover`, which lets the page draw under the
+   notch, the rounded corners and the home indicator. This padding is the other
+   half of that: it keeps every part of the page out of those areas. Each inset
+   is 0 on screens without them, so nothing moves anywhere else.
+   (`html body` only so the rule wins whatever order the stylesheets load in.) */
+html body {
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+}
+
+/* ── Install card ────────────────────────────────────────── */
+.install-steps { display: grid; gap: 0.8rem; margin: 0; }
+.install-steps dd { margin: 0.15rem 0 0; }
+
+/* ── "New version available" ─────────────────────────────── */
+.pwa-update {
+  position: fixed; z-index: 40; pointer-events: none;
+  left: 0; right: 0; bottom: calc(0.9rem + env(safe-area-inset-bottom, 0px));
+  display: flex; justify-content: center; padding: 0 0.75rem;
+}
+.pwa-update p {
+  pointer-events: auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.5rem 0.75rem;
+  margin: 0; padding: 0.6rem 0.75rem 0.6rem 1rem; max-width: 34rem;
+  background: var(--night); color: var(--snow); border-radius: var(--radius); box-shadow: var(--shadow); font-size: 0.92rem;
+}
+.pwa-update .button { min-height: 2.25rem; padding-block: 0.3rem; }
