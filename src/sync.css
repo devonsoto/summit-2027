@@ -45,3 +45,13 @@
 .sync-side { display: grid; gap: 0.6rem; align-content: start; padding: 0.9rem 1rem; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
 .sync-side h3 { font-size: 1.05rem; }
 .sync-side dl { display: grid; gap: 0.5rem; margin: 0; }
+.sync-conflict-text:focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; border-radius: 4px; }
+
+/* ── Backups list ────────────────────────────────────────── */
+.sync-backups { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.9rem; }
+.sync-backups li { display: grid; gap: 0.5rem; padding-top: 0.9rem; border-top: 1px solid var(--line); }
+.sync-backups p { margin: 0; overflow-wrap: anywhere; }
+.sync-backups p span { display: block; }
+.sync-chip-paused .sync-chip-dot { background: var(--accent); }
+.sync-chip-paused { border-color: var(--accent); }
+.sync-state-paused { color: var(--danger); }

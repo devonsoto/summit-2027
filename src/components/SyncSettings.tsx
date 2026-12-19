@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import type { FormEvent } from 'react';
 import { serialise } from '../lib/storage';
-import { describeCounts, countsOf } from '../lib/sync';
+import { MAX_BACKUPS, countsOf, describeCounts } from '../lib/sync';
 import { useStore } from '../state/store';
 import { useSync } from '../state/sync';
 import type { Outcome } from '../state/sync';
@@ -112,29 +112,45 @@ function AccountForm() {
   );
 }
 
-function BackupSlot() {
-  const { backup, discardBackup } = useSync();
-  const { today } = useStore();
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
+const SOURCE_WORDS = { device: 'The plan that was on this device', synced: 'The synced copy' } as const;
+const REASON_WORDS = {
+  conflict: 'set aside when you chose the other version',
+  emptied: 'set aside before an empty synced copy replaced it',
+  account: 'set aside when you signed in with a different account',
+} as const;
+
+function download(text: string, filename: string, type: string): boolean {
+  try {
+    const url = URL.createObjectURL(new Blob([text], { type }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Every copy sync has set aside. Nothing leaves this list unless the user deletes it here. */
+function Backups() {
+  const { backups, deleteBackup, markBackupExported } = useSync();
+  const [confirmId, setConfirmId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  if (!backup) return message ? <p role="status" className="small">{message}</p> : null;
+  const pending = backups.find((b) => b.id === confirmId);
+  if (backups.length === 0) return message ? <p role="status" className="small">{message}</p> : null;
 
-  const what = backup.source === 'synced' ? 'the synced version' : "this device's version";
-  const why = backup.reason === 'emptied' ? 'before an empty synced copy replaced it' : 'when you chose the other one';
-
-  const exportBackup = () => {
-    try {
-      const blob = new Blob([serialise(backup.data)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `summit-2027-sync-backup-${today}.json`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const exportBackup = (id: string) => {
+    const backup = backups.find((b) => b.id === id);
+    if (!backup) return;
+    const stamp = backup.savedAt.replace(/[^0-9]/g, '').slice(0, 14);
+    if (download(serialise(backup.data), `summit-2027-sync-backup-${stamp}.json`, 'application/json')) {
+      markBackupExported(id);
       setMessage('Backup downloaded. To bring it back, use Import JSON.');
-    } catch {
+    } else {
       setMessage('The backup could not be downloaded in this browser.');
     }
   };
@@ -142,29 +158,81 @@ function BackupSlot() {
   return (
     <div className="callout sync-backup">
       <p>
-        <strong>A backup is being kept.</strong> It is {what}, set aside on {formatWhen(backup.savedAt)} {why}: {describeCounts(countsOf(backup.data))}.
-        It stays on this device until you discard it, or until another one takes its place.
+        <strong>{backups.length === 1 ? 'A backup is being kept.' : `${backups.length} backups are being kept.`}</strong>{' '}
+        Whenever sync replaces a plan with a different one, the plan it replaced is kept here on this device.
+        A backup stays until you delete it; up to {MAX_BACKUPS} are kept.
       </p>
-      <div className="button-row">
-        <button type="button" className="button" onClick={exportBackup}><IconDownload /> Export this backup</button>
-        <button type="button" className="button button-danger-quiet" onClick={() => setConfirmDiscard(true)}><IconTrash /> Discard</button>
-      </div>
+      <ul className="sync-backups">
+        {[...backups].reverse().map((backup) => (
+          <li key={backup.id}>
+            <p>
+              <strong>{formatWhen(backup.savedAt)}</strong> · {describeCounts(countsOf(backup.data))}
+              <span className="small muted">
+                {SOURCE_WORDS[backup.source]}, {REASON_WORDS[backup.reason]}.{backup.exported ? ' Exported.' : ' Not exported yet.'}
+              </span>
+            </p>
+            <div className="button-row">
+              <button type="button" className="button" onClick={() => exportBackup(backup.id)} aria-label={`Export the backup from ${formatWhen(backup.savedAt)}`}>
+                <IconDownload /> Export
+              </button>
+              <button type="button" className="button button-danger-quiet" onClick={() => setConfirmId(backup.id)} aria-label={`Delete the backup from ${formatWhen(backup.savedAt)}`}>
+                <IconTrash /> Delete
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
       <p role="status" className="small">{message}</p>
-      {confirmDiscard && (
+      {pending && (
         <ConfirmDialog
-          title="Discard this backup?"
-          confirmLabel="Discard backup"
+          title="Delete this backup?"
+          confirmLabel="Delete backup"
           danger
-          onCancel={() => setConfirmDiscard(false)}
+          onCancel={() => setConfirmId(null)}
           onConfirm={() => {
-            discardBackup();
-            setConfirmDiscard(false);
-            setMessage('The backup was discarded.');
+            deleteBackup(pending.id);
+            setConfirmId(null);
+            setMessage('The backup was deleted.');
           }}
         >
-          <p>This removes the set-aside copy ({describeCounts(countsOf(backup.data))}) from this device. Your current plan is not affected. This cannot be undone.</p>
+          <p>
+            This removes the copy set aside on {formatWhen(pending.savedAt)} ({describeCounts(countsOf(pending.data))}) from this device.
+            {pending.exported ? ' You have exported it.' : ' It has not been exported.'} Your current plan is not affected. This cannot be undone.
+          </p>
         </ConfirmDialog>
       )}
+    </div>
+  );
+}
+
+/** Shown instead of everything else while the stored plan is unreadable: sync does nothing until the user says so. */
+function Hold() {
+  const { unreadablePlan, resumeSync, user } = useSync();
+  const { today } = useStore();
+  const [message, setMessage] = useState<string | null>(null);
+  const raw = unreadablePlan();
+  return (
+    <div className="callout callout-warm">
+      <p>
+        <strong>Sync is paused.</strong> The plan saved on this device could not be read when the app started, so the app opened empty.
+        Sync has not uploaded or downloaded anything, so that an empty plan cannot replace your synced copy.
+      </p>
+      <p>
+        When you resume, this device takes the synced copy if it is still empty. If you have added things here in the meantime, you will be asked which version to keep.
+        {user ? '' : ' Sign in to bring the synced copy back.'}
+      </p>
+      <div className="button-row">
+        {raw !== null && (
+          <button
+            type="button" className="button"
+            onClick={() => setMessage(download(raw, `summit-2027-unreadable-${today}.txt`, 'text/plain') ? 'Downloaded the unreadable data as it was stored.' : 'The data could not be downloaded in this browser.')}
+          >
+            <IconDownload /> Download the unreadable data
+          </button>
+        )}
+        <button type="button" className="button button-primary" onClick={resumeSync}>Resume sync</button>
+      </div>
+      <p role="status" className="small">{message}</p>
     </div>
   );
 }
@@ -201,7 +269,7 @@ function Account({ onDone }: { onDone: (message: string) => void }) {
           <dd>{sync.lastCheckedAt ? formatWhen(sync.lastCheckedAt) : 'not yet'}</dd>
         </div>
       </dl>
-      {sync.detail && <p role="alert" className={sync.status === 'offline' ? 'small' : 'error'}>{sync.detail}</p>}
+      {sync.detail && !sync.hold && <p role="alert" className={sync.status === 'offline' ? 'small' : 'error'}>{sync.detail}</p>}
       {sync.status === 'offline' && <p className="help">Changes are saved on this device and will be sent when the connection is back.</p>}
       {sync.conflict && (
         <div className="callout callout-warm">
@@ -211,9 +279,9 @@ function Account({ onDone }: { onDone: (message: string) => void }) {
       )}
 
       <div className="button-row">
-        <button type="button" className="button" onClick={sync.syncNow} disabled={busy || sync.conflict !== null}>Sync now</button>
+        <button type="button" className="button" onClick={sync.syncNow} disabled={busy || sync.conflict !== null || sync.hold}>Sync now</button>
         <button type="button" className="button" onClick={() => void act(sync.signOut)} disabled={busy}>Sign out</button>
-        <button type="button" className="button button-danger-quiet" onClick={() => setConfirmDelete(true)} disabled={busy}>
+        <button type="button" className="button button-danger-quiet" onClick={() => setConfirmDelete(true)} disabled={busy || sync.hold}>
           <IconTrash /> Delete synced copy
         </button>
       </div>
@@ -232,7 +300,7 @@ function Account({ onDone }: { onDone: (message: string) => void }) {
           }}
         >
           <p>This deletes the copy of your plan kept in your account and signs this device out. <strong>Your plan stays on this device.</strong></p>
-          <p>Any other device that is still signed in keeps its own copy and will upload it again the next time it syncs, so sign out there too if you want nothing stored. Your account itself is not deleted.</p>
+          <p>Your other devices keep their own plans too: the next time each one syncs it sees that the synced copy is gone, turns sync off and signs out, without uploading anything. Signing in again on any device starts a new synced copy from that device. Your account itself is not deleted.</p>
         </ConfirmDialog>
       )}
     </div>
@@ -261,6 +329,13 @@ export function SyncSettings() {
             Optional. Sign in to keep a copy of your plan in your account, so your phone and your computer stay in step.
             Your plan is always saved on this device first, so the app keeps working offline.
           </p>
+          {sync.notice && (
+            <div className="callout callout-warm" role="status">
+              <p>{sync.notice}</p>
+              <div><button type="button" className="button" onClick={sync.dismissNotice}>OK</button></div>
+            </div>
+          )}
+          {sync.hold && <Hold />}
           {sync.user ? (
             <Account onDone={setNote} />
           ) : restoring ? (
@@ -272,7 +347,7 @@ export function SyncSettings() {
               <AccountForm />
             </>
           )}
-          <BackupSlot />
+          <Backups />
         </>
       )}
     </div>

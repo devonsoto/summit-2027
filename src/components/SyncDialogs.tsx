@@ -1,37 +1,51 @@
 import { useId, useState } from 'react';
 import type { FormEvent } from 'react';
 import { describeCounts } from '../lib/sync';
+import type { ConflictReason } from '../lib/sync';
 import type { ConflictSide } from '../lib/syncEngine';
 import { useSync } from '../state/sync';
 import { Modal } from './Modal';
 import { MIN_PASSWORD, formatWhen } from './SyncSettings';
 import '../sync.css';
 
-function Side({ title, side }: { title: string; side: ConflictSide }) {
+function Side({ title, when, side }: { title: string; when: string; side: ConflictSide | null }) {
   return (
     <div className="sync-side">
       <h3>{title}</h3>
-      <dl>
-        <div>
-          <dt>Last changed</dt>
-          <dd>{formatWhen(side.changedAt)}</dd>
-        </div>
-        <div>
-          <dt>Contains</dt>
-          <dd>{describeCounts(side.counts)}</dd>
-        </div>
-      </dl>
+      {side ? (
+        <dl>
+          <div>
+            <dt>{when}</dt>
+            <dd>{side.changedAt ? formatWhen(side.changedAt) : 'Before sync was set up on this device'}</dd>
+          </div>
+          <div>
+            <dt>Contains</dt>
+            <dd>{describeCounts(side.counts)}</dd>
+          </div>
+        </dl>
+      ) : (
+        <p className="small">This account has no synced copy yet.</p>
+      )}
     </div>
   );
 }
 
+const EXPLANATION: Record<ConflictReason, string> = {
+  'first-sync': 'This device already has a plan, and so does your account, and they are not the same. Nothing has been changed yet.',
+  'both-changed': 'Your plan was changed on this device and on another device since they last synced. Nothing has been overwritten.',
+  'device-differs': 'The plan on this device is not the one that was last synced, and this device has no record of you changing it here. Nothing has been changed; choose which one is right.',
+  'local-unreadable': 'The plan saved on this device could not be read earlier, and you have made a plan here since. It is different from your synced copy. Nothing has been changed yet.',
+  'other-account': 'The plan on this device was synced by a different account. Nothing has been uploaded to this account and nothing here has been changed.',
+};
+
 /** Asked whenever both sides hold different plans. Nothing is overwritten until a button is pressed. */
 function ConflictDialog() {
   const { conflict, closeConflict, resolveConflict, detail } = useSync();
-  const [busy, setBusy] = useState<'device' | 'synced' | null>(null);
+  const [busy, setBusy] = useState<'device' | 'synced' | 'sign-out' | null>(null);
   if (!conflict) return null;
+  const otherAccount = conflict.reason === 'other-account';
 
-  const choose = async (keep: 'device' | 'synced') => {
+  const choose = async (keep: 'device' | 'synced' | 'sign-out') => {
     if (busy) return;
     setBusy(keep);
     await resolveConflict(keep);
@@ -40,33 +54,38 @@ function ConflictDialog() {
 
   return (
     <Modal
-      title="Which version do you want to keep?"
+      title={otherAccount ? 'This device has a plan from another account' : 'Which version do you want to keep?'}
       eyebrow="Sync"
       onClose={closeConflict}
       footer={
         <>
           <button type="button" className="button" onClick={closeConflict} disabled={busy !== null}>Decide later</button>
+          {otherAccount && (
+            <button type="button" className="button" onClick={() => void choose('sign-out')} disabled={busy !== null}>
+              {busy === 'sign-out' ? 'Signing out…' : 'Keep this device local and sign out'}
+            </button>
+          )}
           <button type="button" className="button" onClick={() => void choose('synced')} disabled={busy !== null}>
-            {busy === 'synced' ? 'Switching…' : 'Use the synced version'}
+            {busy === 'synced' ? 'Switching…' : otherAccount ? 'Start from this account’s synced copy' : 'Use the synced version'}
           </button>
           <button type="button" className="button button-primary" onClick={() => void choose('device')} disabled={busy !== null}>
-            {busy === 'device' ? 'Uploading…' : 'Keep this device’s version'}
+            {busy === 'device' ? 'Uploading…' : otherAccount ? 'Upload it to this account' : 'Keep this device’s version'}
           </button>
         </>
       }
     >
-      <div className="confirm-text">
-        <p>
-          {conflict.reason === 'first-sync'
-            ? 'This device already has a plan, and so does your account, and they are not the same. Nothing has been changed yet.'
-            : 'Your plan was changed on this device and on another device since they last synced. Nothing has been overwritten.'}
-        </p>
+      {/* Focusable, so the text can be scrolled from the keyboard when the dialog is shorter than its content. */}
+      <div className="confirm-text sync-conflict-text" tabIndex={0} role="group" aria-label="The two versions">
+        <p>{EXPLANATION[conflict.reason]}</p>
         <div className="sync-sides">
-          <Side title="This device" side={conflict.device} />
-          <Side title="Synced copy" side={conflict.synced} />
+          <Side title="This device" when="Last changed here (this device’s clock)" side={conflict.device} />
+          <Side title="Synced copy" when="Last uploaded (server’s clock)" side={conflict.synced} />
         </div>
         <p className="small">
-          The version you do not choose is kept as a backup on this device. You can export it from Settings, under “Sync across devices”.
+          {otherAccount && conflict.synced === null
+            ? 'If you start from this account’s synced copy, this device starts empty and the plan that is here now is kept as a backup. '
+            : 'The version you do not choose is kept as a backup on this device. '}
+          Backups are listed in Settings, under “Sync across devices”, where you can export them.
           Until you choose, sync is paused and your plan on this device stays as it is.
         </p>
         {detail && <p role="alert" className="error">{detail}</p>}

@@ -12,8 +12,15 @@ import type { EngineState } from './syncEngine';
  * Everything sync needs to remember lives under the three keys below.
  */
 export const SYNC_META_KEY = 'summit-2027:sync';
-/** The copy that lost the last conflict (or was replaced by an empty synced copy), kept until exported or discarded. */
+/** Copies set aside by sync (the side that lost a choice, or a plan an emptied synced copy replaced), kept until the user deletes them. */
+export const SYNC_BACKUPS_KEY = 'summit-2027:sync:backups';
+/** The single-slot key used by the first version of sync; read once and folded into the list. */
 export const SYNC_BACKUP_KEY = 'summit-2027:sync:backup';
+/** Where the app itself (storage.ts) keeps the raw text of a stored plan it could not read. */
+export const UNREADABLE_PLAN_KEY = 'summit-2027:data:unreadable';
+export const PLAN_KEY = 'summit-2027:data';
+/** At most this many backups are kept. A full list is never trimmed silently: see addBackup. */
+export const MAX_BACKUPS = 10;
 /** Where the Supabase client keeps the signed-in session (tokens only, never the password). */
 export const SYNC_AUTH_KEY = 'summit-2027:sync:auth';
 
@@ -53,14 +60,19 @@ export function urlHasAuthParams(hash: string, search: string): boolean {
   return query.has('code') || query.has('error_description');
 }
 
-/** The message carried by a failed emailed link (expired, already used), or null. */
+/**
+ * A sentence for an emailed link that did not work, or null when the address carries no error.
+ * The wording is chosen here from the error code; text from the address itself is never shown.
+ */
 export function authLinkError(hash: string, search: string): string | null {
   const fragment = new URLSearchParams(hash.replace(/^#/, ''));
   const query = new URLSearchParams(search);
-  const text = fragment.get('error_description') ?? query.get('error_description');
-  if (text === null) return null;
-  const clean = text.replace(/\+/g, ' ').trim().slice(0, 300);
-  return clean || 'That link did not work.';
+  const has = (key: string) => fragment.has(key) || query.has(key);
+  if (!has('error_description') && !has('error_code') && !has('error')) return null;
+  const code = fragment.get('error_code') ?? query.get('error_code') ?? '';
+  if (code === 'otp_expired') return 'That link has expired or has already been used.';
+  if (code === 'access_denied' || code === 'otp_disabled') return 'That link was not accepted.';
+  return 'That link did not work.';
 }
 
 // ---------------------------------------------------------------- fingerprints
@@ -124,14 +136,25 @@ export interface SyncMeta {
   lastSyncedRemoteUpdatedAt: string | null;
   /** Fingerprint of the plan on this device at that moment. */
   syncedFingerprint: string | null;
-  /** True when this device has changes the synced copy does not have yet. */
+  /** True when something done in the app on this device changed the plan since the last sync. */
   dirty: boolean;
+  /** Fingerprint of the plan as that action left it. Proves the plan on the device is the one the user made. */
+  dirtyFingerprint: string | null;
+  /**
+   * Fingerprints of plans this device sent whose replies have not been confirmed (newest last, a few at most).
+   * If the synced copy turns out to be one of them, it is this device's own upload, not someone else's change.
+   */
+  sentFingerprints: string[];
   /** When the plan was last changed on this device (ISO time), if it has been since sync was added. */
   localChangedAt: string | null;
+  /** 'unreadable': the stored plan could not be read at start-up; sync does not run until the user resumes it. */
+  hold: 'unreadable' | null;
+  /** Set when sync resumes after a hold: differing copies are never reconciled automatically until one sync completes. */
+  ask: 'unreadable' | null;
 }
 
 export function emptyMeta(): SyncMeta {
-  return { v: 1, userId: null, lastSyncedRemoteUpdatedAt: null, syncedFingerprint: null, dirty: false, localChangedAt: null };
+  return { v: 1, userId: null, lastSyncedRemoteUpdatedAt: null, syncedFingerprint: null, dirty: false, dirtyFingerprint: null, sentFingerprints: [], localChangedAt: null, hold: null, ask: null };
 }
 
 const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v.slice(0, 200) : null);
@@ -157,7 +180,13 @@ export function parseMeta(text: string | null): SyncMeta {
     lastSyncedRemoteUpdatedAt: lastSynced !== null && synced !== null ? lastSynced : null,
     syncedFingerprint: lastSynced !== null && synced !== null ? synced : null,
     dirty: rec.dirty === true,
+    dirtyFingerprint: rec.dirty === true ? strOrNull(rec.dirtyFingerprint) : null,
+    sentFingerprints: Array.isArray(rec.sentFingerprints)
+      ? rec.sentFingerprints.filter((x): x is string => typeof x === 'string' && x !== '').slice(-MAX_SENT)
+      : [],
     localChangedAt: strOrNull(rec.localChangedAt),
+    hold: rec.hold === 'unreadable' ? 'unreadable' : null,
+    ask: rec.ask === 'unreadable' ? 'unreadable' : null,
   };
 }
 
@@ -180,61 +209,116 @@ export function writeMeta(storage: StorageLike | null, meta: SyncMeta): boolean 
   }
 }
 
+/** True when the bookkeeping on this device belongs to a different account than the one signing in. */
+export function belongsToAnotherAccount(meta: SyncMeta, userId: string): boolean {
+  return meta.userId !== null && meta.userId !== userId;
+}
+
 /** Bookkeeping for `userId`: kept if it already belongs to that account, otherwise reset to "never synced". */
 export function metaForUser(meta: SyncMeta, userId: string): SyncMeta {
   if (meta.userId === userId) return meta;
-  return { ...emptyMeta(), userId, localChangedAt: meta.localChangedAt };
+  return { ...emptyMeta(), userId, localChangedAt: meta.localChangedAt, hold: meta.hold, ask: meta.ask };
 }
 
-/** Does this device hold changes that the synced copy does not have? */
-export function isDirty(meta: SyncMeta, localFingerprint: string): boolean {
-  return meta.dirty || localFingerprint !== meta.syncedFingerprint;
+/**
+ * How the plan on this device relates to the last sync.
+ * - 'clean': identical to what was synced.
+ * - 'edited': different, and the difference is the result of something done in the app here
+ *   (the user-action flag is set and describes exactly this plan).
+ * - 'unexplained': different, with no record of the user making it so (a plan that failed to
+ *   load and came up empty, storage cleared behind the app's back, an older build). Sync never
+ *   uploads a plan in this state by itself.
+ */
+export type LocalState = 'clean' | 'edited' | 'unexplained';
+
+export function localState(meta: SyncMeta, localFingerprint: string, localEmpty: boolean): LocalState {
+  if (localFingerprint === meta.syncedFingerprint) return 'clean';
+  if (!meta.dirty) return 'unexplained';
+  if (meta.dirtyFingerprint === localFingerprint) return 'edited';
+  // Bookkeeping written before fingerprints were recorded: trusted for a plan with content, never for an empty one.
+  return meta.dirtyFingerprint === null && !localEmpty ? 'edited' : 'unexplained';
 }
 
-/** Bookkeeping after the plan changed on this device. Returns the same object when nothing needs recording. */
+/** Bookkeeping after an action in the app changed the plan. Returns the same object when nothing needs recording. */
 export function noteLocalChange(meta: SyncMeta, localFingerprint: string, nowIso: string): SyncMeta {
   // A change that lands exactly on the synced state came from sync itself (here or in another tab).
   if (localFingerprint === meta.syncedFingerprint) return meta;
-  return { ...meta, dirty: true, localChangedAt: nowIso };
+  return { ...meta, dirty: true, dirtyFingerprint: localFingerprint, localChangedAt: nowIso };
 }
 
-/** Bookkeeping after this device and the synced copy were made to match. */
+/**
+ * Bookkeeping after this device and the synced copy were made to match on the plan with `sentFingerprint`.
+ * An edit made while that upload was in flight stays flagged.
+ */
 export function noteSynced(meta: SyncMeta, sentFingerprint: string, remoteUpdatedAt: string): SyncMeta {
-  return { ...meta, lastSyncedRemoteUpdatedAt: remoteUpdatedAt, syncedFingerprint: sentFingerprint, dirty: false };
+  const editedSince = meta.dirty && meta.dirtyFingerprint !== null && meta.dirtyFingerprint !== sentFingerprint;
+  return {
+    ...meta,
+    lastSyncedRemoteUpdatedAt: remoteUpdatedAt,
+    syncedFingerprint: sentFingerprint,
+    dirty: editedSince,
+    dirtyFingerprint: editedSince ? meta.dirtyFingerprint : null,
+    sentFingerprints: [],
+    ask: null,
+  };
 }
 
-// ---------------------------------------------------------------- backup slot
+const MAX_SENT = 5;
+
+/** Bookkeeping just before a plan is sent: remembered until an upload is confirmed. */
+export function noteSending(meta: SyncMeta, print: string): SyncMeta {
+  return { ...meta, sentFingerprints: [...meta.sentFingerprints.filter((x) => x !== print), print].slice(-MAX_SENT) };
+}
+
+/** What is stored under the plan's own key right now: nothing, a readable plan, or text the app cannot read. */
+export function inspectStoredPlan(
+  storage: StorageLike | null,
+  parseText: (text: string) => { ok: boolean },
+): { state: 'missing' | 'ok' } | { state: 'unreadable'; raw: string } {
+  if (!storage) return { state: 'missing' };
+  let text: string | null;
+  try {
+    text = storage.getItem(PLAN_KEY);
+  } catch {
+    return { state: 'missing' };
+  }
+  if (text === null) return { state: 'missing' };
+  return parseText(text).ok ? { state: 'ok' } : { state: 'unreadable', raw: text };
+}
+
+// ---------------------------------------------------------------- backups
 
 export type BackupSource = 'device' | 'synced';
-export type BackupReason = 'conflict' | 'emptied';
+/**
+ * Why a copy was set aside. 'conflict': it lost a "which version?" choice. 'emptied': an empty
+ * synced copy replaced it. 'account': it belonged to another account's sign-in on this device.
+ */
+export type BackupReason = 'conflict' | 'emptied' | 'account';
 
 export interface SyncBackup {
   v: 1;
-  /** When the copy was set aside (ISO time). */
+  id: string;
+  /** When the copy was set aside (ISO time, this device's clock). */
   savedAt: string;
   /** Which copy this is: the one that was on this device, or the synced one. */
   source: BackupSource;
-  /** 'conflict': it lost a "which version?" choice. 'emptied': an empty synced copy replaced it. */
   reason: BackupReason;
   /** When that copy was last changed, if known. */
   changedAt: string | null;
+  /** True once the user has downloaded it. Only exported backups may be dropped to make room. */
+  exported: boolean;
   data: AppData;
 }
 
-/** Reads the slot. `parse` is the app's own import validation, so a damaged slot is reported as empty. */
-export function readBackup(
-  storage: StorageLike | null,
-  parse: (raw: unknown) => { ok: true; data: AppData } | { ok: false; error: string },
-): SyncBackup | null {
-  if (!storage) return null;
-  let raw: unknown;
-  try {
-    const text = storage.getItem(SYNC_BACKUP_KEY);
-    if (text === null) return null;
-    raw = JSON.parse(text);
-  } catch {
-    return null;
-  }
+type Parse = (raw: unknown) => { ok: true; data: AppData } | { ok: false; error: string };
+/** What goes into a new backup; the id and the exported flag are filled in by addBackup. */
+export type NewBackup = Omit<SyncBackup, 'v' | 'id' | 'exported'>;
+export type BackupAdded =
+  | { ok: true; id: string }
+  /** 'full': MAX_BACKUPS unexported backups already. 'storage': the browser refused the write. Nothing was changed. */
+  | { ok: false; reason: 'full' | 'storage' };
+
+function parseBackup(raw: unknown, parse: Parse, fallbackId: string): SyncBackup | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
   if (rec.v !== 1 || typeof rec.savedAt !== 'string') return null;
@@ -242,30 +326,96 @@ export function readBackup(
   if (!parsed.ok) return null;
   return {
     v: 1,
+    id: typeof rec.id === 'string' && rec.id !== '' ? rec.id.slice(0, 100) : fallbackId,
     savedAt: rec.savedAt,
     source: rec.source === 'synced' ? 'synced' : 'device',
-    reason: rec.reason === 'emptied' ? 'emptied' : 'conflict',
+    reason: rec.reason === 'emptied' ? 'emptied' : rec.reason === 'account' ? 'account' : 'conflict',
     changedAt: strOrNull(rec.changedAt),
+    exported: rec.exported === true,
     data: parsed.data,
   };
 }
 
-export function writeBackup(storage: StorageLike | null, backup: SyncBackup): boolean {
-  if (!storage) return false;
+/**
+ * Every backup on this device, oldest first. `parse` is the app's own import validation, so a
+ * damaged entry is left out rather than trusted. A backup from the old single slot is included.
+ */
+export function readBackups(storage: StorageLike | null, parse: Parse): SyncBackup[] {
+  if (!storage) return [];
+  const list: SyncBackup[] = [];
   try {
-    storage.setItem(SYNC_BACKUP_KEY, JSON.stringify(backup));
-    return true;
+    const legacy = storage.getItem(SYNC_BACKUP_KEY);
+    if (legacy !== null) {
+      const one = parseBackup(JSON.parse(legacy), parse, 'legacy');
+      if (one) list.push(one);
+    }
+  } catch {
+    // An unreadable old slot is ignored.
+  }
+  try {
+    const text = storage.getItem(SYNC_BACKUPS_KEY);
+    const raw: unknown = text === null ? [] : JSON.parse(text);
+    if (Array.isArray(raw)) {
+      raw.forEach((item, index) => {
+        const one = parseBackup(item, parse, `b${index}`);
+        if (one && !list.some((b) => b.id === one.id)) list.push(one);
+      });
+    }
+  } catch {
+    // An unreadable list is treated as empty; it is not overwritten until a new backup has to be saved.
+  }
+  return list;
+}
+
+function writeBackups(storage: StorageLike, list: SyncBackup[]): boolean {
+  try {
+    storage.setItem(SYNC_BACKUPS_KEY, JSON.stringify(list));
   } catch {
     return false;
   }
+  try {
+    storage.removeItem(SYNC_BACKUP_KEY); // the old slot now lives in the list
+  } catch {
+    // Left in place; readBackups de-duplicates by id.
+  }
+  return true;
 }
 
-export function clearBackup(storage: StorageLike | null): void {
-  try {
-    storage?.removeItem(SYNC_BACKUP_KEY);
-  } catch {
-    // Nothing to clear.
+/**
+ * Sets a copy aside. Nothing that has not been exported is ever dropped to make room: when the
+ * list is full of unexported backups the answer is 'full' and the caller must stop and ask.
+ * A copy identical to one already kept is not stored twice.
+ */
+export function addBackup(storage: StorageLike | null, parse: Parse, backup: NewBackup): BackupAdded {
+  if (!storage) return { ok: false, reason: 'storage' };
+  let list = readBackups(storage, parse);
+  const print = fingerprint(backup.data);
+  const same = list.find((b) => fingerprint(b.data) === print);
+  if (same) return { ok: true, id: same.id };
+  while (list.length >= MAX_BACKUPS) {
+    const droppable = list.find((b) => b.exported);
+    if (!droppable) return { ok: false, reason: 'full' };
+    list = list.filter((b) => b !== droppable);
   }
+  let id = `${backup.savedAt}-${print}`;
+  while (list.some((b) => b.id === id)) id += '+';
+  list.push({ ...backup, v: 1, id, exported: false });
+  return writeBackups(storage, list) ? { ok: true, id } : { ok: false, reason: 'storage' };
+}
+
+/** Removes one backup. Only ever called from the user's own confirmed "Delete". */
+export function deleteBackup(storage: StorageLike | null, parse: Parse, id: string): boolean {
+  if (!storage) return false;
+  const list = readBackups(storage, parse);
+  if (!list.some((b) => b.id === id)) return false;
+  return writeBackups(storage, list.filter((b) => b.id !== id));
+}
+
+export function markBackupExported(storage: StorageLike | null, parse: Parse, id: string): boolean {
+  if (!storage) return false;
+  const list = readBackups(storage, parse);
+  if (!list.some((b) => b.id === id)) return false;
+  return writeBackups(storage, list.map((b) => (b.id === id ? { ...b, exported: true } : b)));
 }
 
 // ---------------------------------------------------------------- the conflict rule
@@ -273,8 +423,8 @@ export function clearBackup(storage: StorageLike | null): void {
 export interface LocalFacts {
   /** Nothing planned on this device. */
   empty: boolean;
-  /** This device has changes the synced copy has not received. */
-  dirty: boolean;
+  /** How the plan here relates to the last sync (see LocalState). Not used on a first sync. */
+  state: LocalState;
   /** `updated_at` of the synced copy when this device last matched it; null if it never has (for this account). */
   lastSynced: string | null;
 }
@@ -290,6 +440,18 @@ export interface RemoteFacts {
   sameAsLocal: boolean;
 }
 
+export type ConflictReason =
+  /** First sync on a device that already has a plan, and the account has a different one. */
+  | 'first-sync'
+  /** Changed here and elsewhere since the last sync. */
+  | 'both-changed'
+  /** The plan here differs from the synced copy, with no record of it being changed here. */
+  | 'device-differs'
+  /** The stored plan could not be read at start-up, and a plan has been made here since. */
+  | 'local-unreadable'
+  /** The plan on this device was last synced by a different account. */
+  | 'other-account';
+
 export type Decision =
   /** Nothing to do. */
   | { action: 'none' }
@@ -300,9 +462,11 @@ export type Decision =
   /** Both sides already hold the same plan: only record that they match. */
   | { action: 'adopt' }
   /** Both sides hold different plans and neither may be overwritten without asking. */
-  | { action: 'conflict'; reason: 'first-sync' | 'both-changed' }
+  | { action: 'conflict'; reason: 'first-sync' | 'both-changed' | 'device-differs' }
   /** The synced copy cannot be used; nothing is overwritten on either side. */
-  | { action: 'refuse'; reason: 'schema-too-new' | 'remote-invalid' };
+  | { action: 'refuse'; reason: 'schema-too-new' | 'remote-invalid' }
+  /** This device synced before and the synced copy is gone: it was deleted. Sync ends here; the plan stays. */
+  | { action: 'deleted' };
 
 /**
  * The whole sync rule, as a pure function of what is known about each side.
@@ -310,29 +474,41 @@ export type Decision =
  *
  * Whether the synced copy changed is judged by `updated_at !== lastSynced`
  * (both are the server's own timestamps), never by comparing device clocks.
+ *
+ * Two promises hold for every input (see the tests): a plan with content is
+ * only ever replaced when it is identical to what was last synced, or after
+ * asking; and the synced copy is only ever written over when this device has
+ * seen that exact version and the user changed the plan here, or after asking.
  */
 export function decideSync(local: LocalFacts, remote: RemoteFacts | null, supportedSchema: number): Decision {
   if (remote === null) {
-    // No synced copy: upload, unless there is nothing to upload. (If this device synced before,
-    // the copy was deleted elsewhere; the device is still signed in to sync, so it uploads again.)
-    return local.empty && local.lastSynced === null ? { action: 'none' } : { action: 'push' };
+    // Synced before, and now there is no copy: someone deleted it. Do not put it back.
+    if (local.lastSynced !== null) return { action: 'deleted' };
+    return local.empty ? { action: 'none' } : { action: 'push' };
   }
   // A copy written by a newer app is never read and never overwritten.
   if (remote.schemaVersion > supportedSchema) return { action: 'refuse', reason: 'schema-too-new' };
   if (!remote.valid) return { action: 'refuse', reason: 'remote-invalid' };
+  if (remote.sameAsLocal) return local.lastSynced === remote.updatedAt && local.state === 'clean' ? { action: 'none' } : { action: 'adopt' };
 
   if (local.lastSynced === null) {
     // First sync on this device for this account.
-    if (remote.sameAsLocal) return { action: 'adopt' };
     if (local.empty) return { action: 'pull' };
-    if (remote.empty) return { action: 'push' };
+    if (remote.empty) return { action: 'push' }; // an empty row has nothing to lose
     return { action: 'conflict', reason: 'first-sync' };
   }
 
   const remoteChanged = remote.updatedAt !== local.lastSynced;
-  if (!remoteChanged) return local.dirty ? { action: 'push' } : { action: 'none' };
-  if (!local.dirty) return { action: 'pull' };
-  return remote.sameAsLocal ? { action: 'adopt' } : { action: 'conflict', reason: 'both-changed' };
+  switch (local.state) {
+    case 'clean':
+      return remoteChanged ? { action: 'pull' } : { action: 'none' };
+    case 'edited':
+      return remoteChanged ? { action: 'conflict', reason: 'both-changed' } : { action: 'push' };
+    case 'unexplained':
+      // Nothing here to lose: take the synced copy back. An empty plan nobody made empty is never uploaded.
+      if (local.empty) return { action: 'pull' };
+      return { action: 'conflict', reason: remoteChanged ? 'both-changed' : 'device-differs' };
+  }
 }
 
 // ---------------------------------------------------------------- failures and status
@@ -371,7 +547,7 @@ export function classifyError(error: { message?: unknown; code?: unknown; status
   return { kind: 'other', message: message ? `The sync service reported a problem: ${message}` : 'The sync service reported a problem.' };
 }
 
-export type SyncStatus = 'local' | 'synced' | 'syncing' | 'offline' | 'error' | 'conflict';
+export type SyncStatus = 'local' | 'synced' | 'syncing' | 'offline' | 'error' | 'conflict' | 'paused';
 
 /** The words shown in the header chip. */
 export const STATUS_LABEL: Record<SyncStatus, string> = {
@@ -381,6 +557,7 @@ export const STATUS_LABEL: Record<SyncStatus, string> = {
   offline: 'Offline, saved on this device',
   error: 'Sync error',
   conflict: 'Sync paused: choose a version',
+  paused: 'Sync paused',
 };
 
 /** Turns an error from the sign-in service into a sentence for the form. Never includes what was typed. */
@@ -412,8 +589,11 @@ export function statusOf(input: {
   /** The sync library could not be loaded (offline before it was ever cached). */
   loadFailed: boolean;
   engine: EngineState | null;
+  /** Sync is held because the stored plan could not be read. */
+  held?: boolean;
 }): SyncStatus {
   if (!input.configured) return 'local';
+  if (input.held) return 'paused';
   if (!input.signedIn) {
     if (!input.restoring) return 'local';
     return input.loadFailed ? 'offline' : 'syncing';
@@ -422,7 +602,7 @@ export function statusOf(input: {
   if (!engine) return 'syncing';
   if (engine.phase === 'conflict') return 'conflict';
   if (engine.phase === 'offline') return 'offline';
-  if (engine.phase === 'error') return 'error';
+  if (engine.phase === 'error' || engine.phase === 'ended') return 'error';
   if (engine.phase === 'syncing' || engine.pending) return 'syncing';
   return 'synced';
 }

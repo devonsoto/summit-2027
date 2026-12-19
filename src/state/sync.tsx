@@ -1,10 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
-import { parseAppData, saveData } from '../lib/storage';
+import { parseAppData, parseJson, saveData } from '../lib/storage';
 import type { StorageLike } from '../lib/storage';
 import {
-  STATUS_LABEL, SYNC_AUTH_KEY, authLinkError, authMessage, clearBackup, fingerprint, noteLocalChange, readBackup, readMeta,
-  readSyncConfig, statusOf, urlHasAuthParams, writeMeta,
+  STATUS_LABEL, SYNC_AUTH_KEY, UNREADABLE_PLAN_KEY, authLinkError, authMessage, deleteBackup, fingerprint, inspectStoredPlan,
+  markBackupExported, noteLocalChange, readBackups, readMeta, readSyncConfig, statusOf, urlHasAuthParams, writeMeta,
 } from '../lib/sync';
 import type { SyncBackup, SyncStatus } from '../lib/sync';
 import type { ConflictInfo, EngineState, SyncEngine } from '../lib/syncEngine';
@@ -33,10 +33,23 @@ export interface Sync {
   conflictOpen: boolean;
   openConflict: () => void;
   closeConflict: () => void;
-  resolveConflict: (keep: 'device' | 'synced') => Promise<boolean>;
-  /** The copy set aside by the last conflict, if any. */
-  backup: SyncBackup | null;
-  discardBackup: () => void;
+  /** 'sign-out' (offered when the plan here came from another account) changes nothing and signs out. */
+  resolveConflict: (keep: 'device' | 'synced' | 'sign-out') => Promise<boolean>;
+  /** Copies sync has set aside on this device, oldest first. Nothing removes one except deleteBackup. */
+  backups: SyncBackup[];
+  /** Call after the user has confirmed. */
+  deleteBackup: (id: string) => void;
+  /** Call once a backup has been downloaded. */
+  markBackupExported: (id: string) => void;
+  /** True when the plan stored on this device could not be read, so sync is waiting for the user. */
+  hold: boolean;
+  /** The unreadable text, for download, if it is still available. */
+  unreadablePlan: () => string | null;
+  /** The user has dealt with the unreadable plan: sync may run again, asking before it moves anything. */
+  resumeSync: () => void;
+  /** Something sync did by itself that the user should know (e.g. it turned itself off), until dismissed. */
+  notice: string | null;
+  dismissNotice: () => void;
   /** True after a reset-password link was opened. */
   recovery: boolean;
   dismissRecovery: () => void;
@@ -82,6 +95,14 @@ function returnAddress(): string {
   return window.location.origin + window.location.pathname;
 }
 
+/** Looked at once, before anything can overwrite it: can the plan stored on this device be read? */
+const storedAtStartup = config ? inspectStoredPlan(browserStorage(), parseJson) : ({ state: 'missing' } as const);
+if (storedAtStartup.state === 'unreadable') {
+  // Remembered on disk, so the hold outlives a reload even after the app has saved a new plan over the unreadable one.
+  const storage = browserStorage();
+  writeMeta(storage, { ...readMeta(storage), hold: 'unreadable' });
+}
+
 const SyncContext = createContext<Sync | null>(null);
 
 /**
@@ -100,7 +121,11 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   const [conflictOpen, setConflictOpen] = useState(false);
   const [backupSeq, setBackupSeq] = useState(0);
   const [linkError, setLinkError] = useState(initialLinkError);
+  const [hold, setHold] = useState(() => config !== null && (storedAtStartup.state === 'unreadable' || readMeta(browserStorage()).hold !== null));
+  const [notice, setNotice] = useState<string | null>(null);
   const engineRef = useRef<SyncEngine | null>(null);
+  /** True while this device's own "Delete synced copy" is running, which reports its own result. */
+  const ownDelete = useRef(false);
   const user = auth.user;
   const userId = user?.id ?? null;
 
@@ -140,26 +165,37 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     const previous = lastPrint.current;
     lastPrint.current = print;
     if (previous === null || previous === print) return;
+    // A replacement the engine asked for is not a change made here; it is only now recorded as synced.
+    if (engineRef.current?.confirmApplied(print)) return;
     const storage = browserStorage();
     const meta = readMeta(storage);
     const next = noteLocalChange(meta, print, new Date().toISOString());
-    if (next === meta) return; // the change came from sync itself
+    if (next === meta) return; // the change came from sync itself (in another tab)
     writeMeta(storage, next);
-    engineRef.current?.notifyLocalChange();
+    engineRef.current?.notifyLocalChange(print);
   }, [data]);
 
   // One engine per signed-in account.
   useEffect(() => {
-    if (!runtime || userId === null) return;
+    if (!runtime || userId === null || hold) return;
     const engine = runtime.createEngine({
       userId,
       storage: browserStorage(),
       getData: () => dataRef.current,
-      applyRemote: (next) => {
-        // Saved first, so the bookkeeping written straight afterwards never describes a plan that is not on disk.
+      applyRemote: (next, expected) => {
+        if (expected !== undefined) {
+          // An automatic pull: the store only makes the replacement if the plan is still the one the engine
+          // compared (an action dispatched in the meantime wins), and the engine records the sync only when
+          // the effect above sees the new plan arrive.
+          dispatch({ type: 'data/replace', data: next, expect: expected });
+          return 'pending';
+        }
+        // The user chose in a dialog. Saved first, so the bookkeeping written straight afterwards never
+        // describes a plan that is not on disk.
         saveData(next);
         dataRef.current = next;
         dispatch({ type: 'data/replace', data: next });
+        return undefined;
       },
       parse: parseAppData,
       schemaVersion: SCHEMA_VERSION,
@@ -195,7 +231,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('offline', wake);
       document.removeEventListener('visibilitychange', wake);
     };
-  }, [runtime, userId, dispatch]);
+  }, [runtime, userId, dispatch, hold]);
 
   // A new conflict opens its dialog; it can be put off and reopened from Settings or the chip.
   const conflict = engineState?.conflict ?? null;
@@ -203,11 +239,19 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     setConflictOpen(conflict !== null);
   }, [conflict]);
 
-  const backup = useMemo(
-    () => (config ? readBackup(browserStorage(), parseAppData) : null),
-    // Re-read whenever the engine reports (it is the only writer) or the slot is discarded.
+  const backups = useMemo(
+    () => (config ? readBackups(browserStorage(), parseAppData) : []),
+    // Re-read whenever the engine reports (it is the only one that adds) or the user deletes or exports one.
     [backupSeq],
   );
+
+  // Sync ended by itself (the synced copy was deleted elsewhere): go back to local-only and say why.
+  const ended = engineState?.phase === 'ended' ? engineState.message : null;
+  useEffect(() => {
+    if (ended === null || !runtime) return;
+    if (!ownDelete.current) setNotice(ended);
+    runtime.client.auth.signOut({ scope: 'local' }).catch(() => undefined);
+  }, [ended, runtime]);
 
   const sync = useMemo<Sync>(() => {
     const run = async (work: (c: SyncRuntime['client']) => Promise<Outcome>): Promise<Outcome> => {
@@ -231,9 +275,11 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       restoring: restoring && !auth.known,
       loadFailed,
       engine: runtime ? engineState : null,
+      held: hold,
     });
     let detail = engineState?.message ?? null;
     if (userId === null) detail = restoring && !auth.known && loadFailed ? 'Sync could not start because the device is offline. Your plan is saved on this device.' : null;
+    if (hold) detail = 'The plan saved on this device could not be read when the app started, so sync is paused to protect your synced copy.';
 
     return {
       configured: config !== null,
@@ -247,15 +293,45 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       openConflict: () => setConflictOpen(true),
       closeConflict: () => setConflictOpen(false),
       resolveConflict: async (keep) => {
+        if (keep === 'sign-out') {
+          // Nothing is moved either way; the other account's bookkeeping on this device is left as it was.
+          const out = await runtime?.client.auth.signOut({ scope: 'local' }).catch(() => null);
+          const done = out !== null && authStore.getSnapshot().user === null;
+          if (done) setNotice('Signed out. The plan on this device was left as it is, and nothing was uploaded.');
+          return done;
+        }
         const done = (await engineRef.current?.resolveConflict(keep)) ?? false;
         setBackupSeq((n) => n + 1);
         return done;
       },
-      backup,
-      discardBackup: () => {
-        clearBackup(browserStorage());
+      backups,
+      deleteBackup: (id) => {
+        deleteBackup(browserStorage(), parseAppData, id);
         setBackupSeq((n) => n + 1);
+        // Room has been made: let a sync that was waiting for it carry on.
+        if (engineRef.current?.getState().problem === 'backups-full') void engineRef.current.sync();
       },
+      markBackupExported: (id) => {
+        markBackupExported(browserStorage(), parseAppData, id);
+        setBackupSeq((n) => n + 1);
+        if (engineRef.current?.getState().problem === 'backups-full') void engineRef.current.sync();
+      },
+      hold,
+      unreadablePlan: () => {
+        try {
+          return browserStorage()?.getItem(UNREADABLE_PLAN_KEY) ?? (storedAtStartup.state === 'unreadable' ? storedAtStartup.raw : null);
+        } catch {
+          return storedAtStartup.state === 'unreadable' ? storedAtStartup.raw : null;
+        }
+      },
+      resumeSync: () => {
+        const storage = browserStorage();
+        // From here on sync runs, but until one sync has completed it asks before reconciling two differing plans.
+        writeMeta(storage, { ...readMeta(storage), hold: null, ask: 'unreadable' });
+        setHold(false);
+      },
+      notice,
+      dismissNotice: () => setNotice(null),
       recovery: auth.recovery,
       dismissRecovery: () => authStore.clearRecovery(),
       linkError,
@@ -291,7 +367,10 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         run(async (c) => {
           const { error } = await c.auth.resetPasswordForEmail(email, { redirectTo: returnAddress() });
           if (error) return { ok: false, error: authMessage(error) };
-          return { ok: true, message: `If there is an account for ${email}, a link to set a new password is on its way. Open it on this device.` };
+          return {
+            ok: true,
+            message: `If there is an account for ${email}, a link to set a new password is on its way. Open it and choose a new password (on an iPhone the link opens in Safari rather than the home-screen app, which is fine), then sign in here with the new password.`,
+          };
         }),
 
       setNewPassword: (password) =>
@@ -313,9 +392,15 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         run(async (c) => {
           const engine = engineRef.current;
           if (!engine) return { ok: false, error: 'Sign in first.' };
+          ownDelete.current = true;
           const removed = await engine.deleteRemote();
+          if (!removed.ok) ownDelete.current = false;
           if (!removed.ok) return { ok: false, error: `${removed.failure.message} The synced copy was not deleted.` };
-          await c.auth.signOut({ scope: 'local' });
+          // The engine has ended and will not upload again, whatever happens to the sign-out below.
+          await c.auth.signOut({ scope: 'local' }).catch(() => undefined);
+          if (authStore.getSnapshot().user !== null) {
+            return { ok: false, error: 'The synced copy was deleted, but this device could not be signed out. Press Sign out to finish. Nothing will be uploaded in the meantime.' };
+          }
           return {
             ok: true,
             message: 'The synced copy was deleted and this device was signed out. Your plan is still on this device.',
@@ -329,7 +414,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         if (config) ensureRuntime().catch(() => undefined);
       },
     };
-  }, [auth.known, auth.recovery, backup, runtime, conflict, conflictOpen, engineState, ensureRuntime, linkError, loadFailed, restoring, user, userId]);
+  }, [auth.known, auth.recovery, backups, runtime, conflict, conflictOpen, engineState, ensureRuntime, linkError, loadFailed, restoring, user, userId, hold, notice]);
 
   return <SyncContext.Provider value={sync}>{children}</SyncContext.Provider>;
 }

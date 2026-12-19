@@ -62,7 +62,8 @@ export function supabaseRemote(client: SupabaseClient, userId: string): RemoteSt
     async insert(doc, schemaVersion) {
       try {
         const { data, error, status } = await table()
-          .insert({ user_id: userId, data: doc, schema_version: schemaVersion })
+          // `user_id` is left to the column default (auth.uid()), so the server, not this code, says whose row it is.
+          .insert({ data: doc, schema_version: schemaVersion })
           .select('updated_at');
         if (error) {
           // 23505 = unique violation: another device created the row first.

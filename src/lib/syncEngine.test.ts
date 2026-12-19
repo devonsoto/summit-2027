@@ -4,7 +4,7 @@ import { SCHEMA_VERSION, emptyData } from '../types';
 import type { AppData } from '../types';
 import { STORAGE_KEY, parseAppData } from './storage';
 import type { StorageLike } from './storage';
-import { PUSH_DEBOUNCE_MS, RETRY_MS, SYNC_BACKUP_KEY, SYNC_META_KEY, readBackup, readMeta } from './sync';
+import { MAX_BACKUPS, PUSH_DEBOUNCE_MS, RETRY_MS, SYNC_BACKUPS_KEY, SYNC_META_KEY, addBackup, fingerprint, noteLocalChange, readBackups, readMeta, writeMeta } from './sync';
 import { SyncEngine } from './syncEngine';
 import type { EngineState } from './syncEngine';
 import { supabaseRemote } from './syncRemote';
@@ -42,6 +42,12 @@ class FakeServer {
   rls: 'off' | 'error' | 'silent' = 'off';
   /** Run once, just before the next write is applied: lets a test slip another device's write in first. */
   beforeNextWrite: (() => void) | null = null;
+  /** False: the `updated_at` trigger is missing, so an update leaves the timestamp as it was. */
+  trigger = true;
+  /** The next write is applied, but its reply is lost on the way back. */
+  loseNextResponse = false;
+  /** The body of every insert, as sent. */
+  inserts: Record<string, unknown>[] = [];
   private tick = 0;
 
   stamp(): string {
@@ -86,7 +92,14 @@ class FakeServer {
           const found = visible.filter(matches).map((r) => JSON.parse(JSON.stringify(r)) as Row);
           return { data: single ? found[0] ?? null : found, error: null, status: 200, statusText: 'OK' };
         }
+        const lost = () => {
+          if (!server.loseNextResponse) return null;
+          server.loseNextResponse = false;
+          return { data: null, error: { message: 'TypeError: Failed to fetch', details: '', hint: '', code: '' }, status: 0, statusText: '' };
+        };
         if (op === 'insert') {
+          server.inserts.push(payload);
+          // `user_id` defaults to auth.uid(), as the column does.
           const userId = (payload.user_id as string | undefined) ?? authUid;
           if (server.rls !== 'off' || userId !== authUid) return denied;
           if (server.rows.has(userId)) {
@@ -94,7 +107,7 @@ class FakeServer {
           }
           const row: Row = { user_id: userId, data: likeJsonb(JSON.parse(JSON.stringify(payload.data))), schema_version: (payload.schema_version as number | undefined) ?? 2, updated_at: server.stamp() };
           server.rows.set(userId, row);
-          return { data: [{ updated_at: row.updated_at }], error: null, status: 201, statusText: '' };
+          return lost() ?? { data: [{ updated_at: row.updated_at }], error: null, status: 201, statusText: '' };
         }
         if (op === 'update') {
           if (server.rls === 'error') return denied;
@@ -102,9 +115,9 @@ class FakeServer {
           for (const row of targets) {
             if ('data' in payload) row.data = likeJsonb(JSON.parse(JSON.stringify(payload.data)));
             if ('schema_version' in payload) row.schema_version = payload.schema_version as number;
-            row.updated_at = server.stamp();
+            if (server.trigger) row.updated_at = server.stamp();
           }
-          return { data: targets.map((r) => ({ updated_at: r.updated_at })), error: null, status: 200, statusText: 'OK' };
+          return lost() ?? { data: targets.map((r) => ({ updated_at: r.updated_at })), error: null, status: 200, statusText: 'OK' };
         }
         if (server.rls === 'error') return denied;
         for (const row of visible.filter(matches)) server.rows.delete(row.user_id);
@@ -153,12 +166,22 @@ function device(server: FakeServer, initial: AppData = emptyData(), userId = USE
     online: true,
     states: [] as EngineState[],
     engine: null as unknown as SyncEngine,
+    /** True: behave like the app, where an automatic replacement is only requested and confirmed later. */
+    pendingApply: false,
+    requested: [] as { next: AppData; expected: AppData }[],
     /** An edit made in the app: the plan changes, the provider notes it, the engine is told. */
     edit(next: AppData) {
+      dev.change(next);
+      dev.engine.notifyLocalChange(fingerprint(next));
+    },
+    /** The same, without telling the engine (what the app's own effect does first). */
+    change(next: AppData) {
       dev.data = next;
-      const meta = readMeta(storage);
-      storage.setItem(SYNC_META_KEY, JSON.stringify({ ...meta, dirty: true, localChangedAt: `local-${++clock}` }));
-      dev.engine.notifyLocalChange();
+      try {
+        writeMeta(storage, noteLocalChange(readMeta(storage), fingerprint(next), `local-${++clock}`));
+      } catch {
+        // storage blocked
+      }
     },
     get state() {
       return dev.engine.getState();
@@ -166,8 +189,12 @@ function device(server: FakeServer, initial: AppData = emptyData(), userId = USE
     get meta() {
       return readMeta(storage);
     },
+    get backups() {
+      return readBackups(storage, parseAppData);
+    },
+    /** The most recent backup, or null. */
     get backup() {
-      return readBackup(storage, parseAppData);
+      return readBackups(storage, parseAppData).at(-1) ?? null;
     },
     restart() {
       dev.engine.stop();
@@ -181,8 +208,13 @@ function device(server: FakeServer, initial: AppData = emptyData(), userId = USE
       userId,
       storage,
       getData: () => dev.data,
-      applyRemote: (next) => {
+      applyRemote: (next, expected) => {
+        if (dev.pendingApply && expected !== undefined) {
+          dev.requested.push({ next, expected });
+          return 'pending';
+        }
         dev.data = next;
+        return undefined;
       },
       parse: parseAppData,
       schemaVersion: SCHEMA_VERSION,
@@ -279,23 +311,13 @@ describe('first sign-in', () => {
     expect(a.meta).toMatchObject({ lastSyncedRemoteUpdatedAt: stamp, dirty: false });
   });
 
-  it('treats a different account as a first sync, even after syncing with another', async () => {
+  it('uploads without a client-chosen user_id: the server decides whose row it is', async () => {
     const server = new FakeServer();
     const a = device(server, planA());
     await a.engine.start();
-    server.put('user-2', planB());
-    // Same browser storage and plan, signed in as someone else.
-    const other = new SyncEngine({
-      remote: supabaseRemote(server.client('user-2'), 'user-2'), userId: 'user-2', storage: a.storage,
-      getData: () => a.data, applyRemote: (next) => { a.data = next; }, parse: parseAppData, schemaVersion: SCHEMA_VERSION,
-      isOnline: () => true, now: () => 'now', onState: () => undefined,
-    });
-    a.engine.stop();
-    await other.start();
-    expect(other.getState().phase).toBe('conflict');
-    expect(other.getState().conflict?.reason).toBe('first-sync');
-    expect(a.data).toEqual(planA());
-    expect(parseAppData(server.rows.get('user-2')?.data)).toEqual({ ok: true, data: planB() });
+    expect(server.inserts).toHaveLength(1);
+    expect(Object.keys(server.inserts[0] ?? {}).sort()).toEqual(['data', 'schema_version']);
+    expect(server.rows.get(USER)?.user_id).toBe(USER);
   });
 });
 
@@ -337,7 +359,7 @@ describe('push', () => {
     a.edit(withGoal(a.data, 'g2'));
     server.beforeNextWrite = () => {
       // The user keeps typing while the request is on its way.
-      a.data = withGoal(a.data, 'g3');
+      a.change(withGoal(a.data, 'g3'));
     };
     await afterDebounce();
     const stored = parseAppData(server.rows.get(USER)?.data);
@@ -436,6 +458,7 @@ describe('schema too new', () => {
     expect(a.data).toEqual(planA());
     expect(a.state).toMatchObject({ phase: 'error', problem: 'refused' });
     expect(a.state.message).toContain('newer version of this app');
+    expect(a.state.message).toMatch(/press Reload on the “new version” notice/);
     expect(a.state.message).toContain(`schema ${SCHEMA_VERSION + 1}`);
     expect(server.rows.get(USER)).toMatchObject({ updated_at: stamp, schema_version: SCHEMA_VERSION + 1, data: future });
   });
@@ -564,7 +587,7 @@ describe('conflict: both sides changed', () => {
     const { a, stampB } = await diverged();
     await a.restart();
     expect(a.state.phase).toBe('conflict');
-    expect(a.state.conflict?.synced.changedAt).toBe(stampB);
+    expect(a.state.conflict?.synced?.changedAt).toBe(stampB);
   });
 
   it('is not a conflict when both sides were changed to the same plan', async () => {
@@ -718,8 +741,7 @@ describe('errors never lose local data', () => {
     await a.engine.start();
     expect(a.state.phase).toBe('idle');
     expect(server.log).toEqual(['select', 'insert']);
-    a.data = withGoal(a.data, 'g2');
-    a.engine.notifyLocalChange();
+    a.edit(withGoal(a.data, 'g2'));
     await afterDebounce();
     expect(server.log).toEqual(['select', 'insert', 'update']);
     expect(a.state.phase).toBe('idle');
@@ -782,7 +804,47 @@ describe('delete synced copy', () => {
     expect(a.state.phase).toBe('idle');
   });
 
-  it('another signed-in device uploads its copy again afterwards', async () => {
+  it('another signed-in device sees the copy is gone, stops, keeps its plan and does NOT upload it again (S4)', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    const b = device(server);
+    await a.engine.start();
+    await b.engine.start();
+    await a.engine.deleteRemote();
+    expect(a.state).toMatchObject({ phase: 'ended', problem: 'deleted' });
+    server.log = [];
+    await b.engine.sync();
+    expect(server.rows.size).toBe(0);
+    expect(server.log).toEqual(['select']);
+    expect(b.data).toEqual(planA());
+    expect(b.state).toMatchObject({ phase: 'ended', problem: 'deleted', pending: false });
+    expect(b.state.message).toMatch(/deleted from another device/);
+    expect(b.meta.lastSyncedRemoteUpdatedAt).toBeNull();
+    // Nothing brings it back later either: no retry, no upload on further edits.
+    b.edit(withGoal(b.data, 'later'));
+    await vi.advanceTimersByTimeAsync(RETRY_MS * 20);
+    expect(server.rows.size).toBe(0);
+    expect(b.data.goals.map((g) => g.id)).toEqual(['a', 'later']);
+  });
+
+  it('a device with unsynced edits also stops instead of re-uploading', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    const b = device(server);
+    await a.engine.start();
+    await b.engine.start();
+    b.online = false;
+    b.edit(withGoal(b.data, 'offline-b'));
+    await afterDebounce();
+    await a.engine.deleteRemote();
+    b.online = true;
+    await b.engine.sync();
+    expect(server.rows.size).toBe(0);
+    expect(b.state.phase).toBe('ended');
+    expect(b.data.goals.map((g) => g.id)).toEqual(['a', 'offline-b']);
+  });
+
+  it('signing in again afterwards starts a new synced copy from that device', async () => {
     const server = new FakeServer();
     const a = device(server, planA());
     const b = device(server);
@@ -790,6 +852,7 @@ describe('delete synced copy', () => {
     await b.engine.start();
     await a.engine.deleteRemote();
     await b.engine.sync();
+    await b.restart(); // the user signs in again on B
     expect(parseAppData(server.rows.get(USER)?.data)).toEqual({ ok: true, data: planA() });
     expect(b.state.phase).toBe('idle');
   });
@@ -802,6 +865,392 @@ describe('bookkeeping stays apart from the plan', () => {
     const a = device(server, planA());
     await a.engine.start();
     await a.engine.resolveConflict('device');
-    expect([...a.storage.map.keys()].sort()).toEqual([SYNC_META_KEY, SYNC_BACKUP_KEY].sort());
+    expect([...a.storage.map.keys()].sort()).toEqual([SYNC_META_KEY, SYNC_BACKUPS_KEY].sort());
+  });
+});
+
+describe('B1: backups are a list, and nothing is ever dropped from it automatically', () => {
+  async function diverge(a: ReturnType<typeof device>, b: ReturnType<typeof device>, tag: string) {
+    a.online = false;
+    a.edit(withGoal(a.data, `a-${tag}`));
+    await afterDebounce();
+    b.edit(withGoal(b.data, `b-${tag}`));
+    await afterDebounce();
+    a.online = true;
+    await a.engine.sync();
+    expect(a.state.phase).toBe('conflict');
+  }
+  const allBackedUp = (d: ReturnType<typeof device>) => d.backups.flatMap((x) => x.data.goals.map((g) => g.id));
+
+  it('a second conflict adds a backup; the first one is still there', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    const b = device(server);
+    await a.engine.start();
+    await b.engine.start();
+    await diverge(a, b, '1');
+    await a.engine.resolveConflict('synced');
+    await diverge(a, b, '2');
+    await a.engine.resolveConflict('synced');
+    expect(a.backups).toHaveLength(2);
+    expect(a.backups.map((x) => x.data.goals.map((g) => g.id))).toEqual([['a', 'a-1'], ['a', 'b-1', 'a-2']]);
+    expect(a.backups.every((x) => x.reason === 'conflict' && x.source === 'device' && !x.exported)).toBe(true);
+    expect(allBackedUp(a)).toContain('a-1');
+  });
+
+  it('choosing the synced version just before it is emptied elsewhere keeps both the device plan and the snapshot', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    const b = device(server);
+    await a.engine.start();
+    await b.engine.start();
+    await diverge(a, b, '1');
+    // While A's question is open, the other device resets everything.
+    b.edit(emptyData());
+    await afterDebounce();
+    expect(await a.engine.resolveConflict('synced')).toBe(true);
+    // A now follows the emptied synced copy, and BOTH plans it held are in the backups.
+    expect(a.data).toEqual(emptyData());
+    expect(a.backups.map((x) => x.reason)).toEqual(['conflict', 'emptied']);
+    expect(allBackedUp(a)).toEqual(expect.arrayContaining(['a-1', 'b-1']));
+  });
+
+  it('stops and asks when the list is full of unexported backups: a conflict choice changes nothing', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    const b = device(server);
+    await a.engine.start();
+    await b.engine.start();
+    for (let n = 0; n < MAX_BACKUPS; n++) {
+      addBackup(a.storage, parseAppData, { savedAt: `t${n}`, source: 'device', reason: 'conflict', changedAt: null, data: withGoal(emptyData(), `old-${n}`) });
+    }
+    await diverge(a, b, '1');
+    const remoteBefore = server.rows.get(USER)?.updated_at;
+    expect(await a.engine.resolveConflict('synced')).toBe(false);
+    expect(await a.engine.resolveConflict('device')).toBe(false);
+    expect(a.state).toMatchObject({ phase: 'conflict', problem: 'backups-full' });
+    expect(a.state.message).toMatch(/already 10 backups .* not been exported/);
+    expect(a.data.goals.map((g) => g.id)).toEqual(['a', 'a-1']);
+    expect(server.rows.get(USER)?.updated_at).toBe(remoteBefore);
+    expect(a.backups).toHaveLength(MAX_BACKUPS);
+    expect(allBackedUp(a)).toEqual(Array.from({ length: MAX_BACKUPS }, (_, n) => `old-${n}`));
+    // The user deletes one (or exports one): the choice then goes through.
+    a.storage.setItem(SYNC_BACKUPS_KEY, JSON.stringify(a.backups.slice(1)));
+    expect(await a.engine.resolveConflict('synced')).toBe(true);
+    expect(a.backups).toHaveLength(MAX_BACKUPS);
+    expect(allBackedUp(a)).toEqual(expect.arrayContaining(['a-1', 'old-1', 'old-9']));
+  });
+
+  it('stops and asks when the list is full and an emptied synced copy would clear the device', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    await a.engine.start();
+    for (let n = 0; n < MAX_BACKUPS; n++) {
+      addBackup(a.storage, parseAppData, { savedAt: `t${n}`, source: 'device', reason: 'conflict', changedAt: null, data: withGoal(emptyData(), `old-${n}`) });
+    }
+    server.put(USER, emptyData());
+    await a.engine.sync();
+    expect(a.data).toEqual(planA());
+    expect(a.state).toMatchObject({ phase: 'error', problem: 'backups-full' });
+    expect(a.backups).toHaveLength(MAX_BACKUPS);
+    await vi.advanceTimersByTimeAsync(RETRY_MS * 4); // it does not keep trying by itself
+    expect(a.data).toEqual(planA());
+  });
+});
+
+describe('B2: an empty plan nobody made empty is never uploaded', () => {
+  it('a synced device whose plan failed to load (so it starts empty) takes the synced copy back; the synced copy is untouched', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    await a.engine.start();
+    a.edit(withGoal(a.data, 'keep2'));
+    await afterDebounce();
+    const stamp = server.rows.get(USER)?.updated_at;
+    // Reload: the stored plan was unreadable, the store came up empty, nobody did anything.
+    a.engine.stop();
+    a.data = emptyData();
+    server.log = [];
+    await a.restart();
+    expect(server.rows.get(USER)?.updated_at).toBe(stamp);
+    expect(server.log).toEqual(['select']);
+    expect(a.data.goals.map((g) => g.id)).toEqual(['a', 'keep2']);
+    expect(a.state.phase).toBe('idle');
+  });
+
+  it('the same when unsynced edits were flagged before the plan was lost: the flag describes another plan', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    await a.engine.start();
+    a.online = false;
+    a.edit(withGoal(a.data, 'unsynced'));
+    await afterDebounce();
+    expect(a.meta.dirty).toBe(true);
+    const stamp = server.rows.get(USER)?.updated_at;
+    a.engine.stop();
+    a.data = emptyData();
+    a.online = true;
+    await a.restart();
+    expect(server.rows.get(USER)?.updated_at).toBe(stamp);
+    expect(a.data).toEqual(planA());
+  });
+
+  it('a plan with content that differs for no recorded reason is not uploaded either: it asks', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    await a.engine.start();
+    const stamp = server.rows.get(USER)?.updated_at;
+    a.engine.stop();
+    a.data = planB(); // e.g. written by another build, or the bookkeeping was lost
+    await a.restart();
+    expect(a.state.phase).toBe('conflict');
+    expect(a.state.conflict?.reason).toBe('device-differs');
+    expect(server.rows.get(USER)?.updated_at).toBe(stamp);
+    expect(a.data).toEqual(planB());
+  });
+
+  it('a reset done by the user on this device is still sent (the explicit case)', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    await a.engine.start();
+    a.edit(emptyData());
+    await afterDebounce();
+    expect(parseAppData(server.rows.get(USER)?.data)).toEqual({ ok: true, data: emptyData() });
+    expect(a.state.phase).toBe('idle');
+  });
+
+  it('after an unreadable plan, resuming sync asks before a plan made since replaces the synced copy', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    await a.engine.start();
+    const stamp = server.rows.get(USER)?.updated_at;
+    a.engine.stop();
+    // The app came up empty, the user added a goal while sync was held, then pressed "Resume sync".
+    a.data = emptyData();
+    a.change(withGoal(emptyData(), 'made-during-hold'));
+    writeMeta(a.storage, { ...a.meta, hold: null, ask: 'unreadable' });
+    await a.restart();
+    expect(a.state.phase).toBe('conflict');
+    expect(a.state.conflict?.reason).toBe('local-unreadable');
+    expect(server.rows.get(USER)?.updated_at).toBe(stamp);
+    expect(await a.engine.resolveConflict('synced')).toBe(true);
+    expect(a.data).toEqual(planA());
+    expect(a.backup?.data.goals.map((g) => g.id)).toEqual(['made-during-hold']);
+    expect(a.meta.ask).toBeNull();
+  });
+
+  it('after an unreadable plan, resuming with the device still empty simply takes the synced copy', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    await a.engine.start();
+    a.engine.stop();
+    a.data = emptyData();
+    writeMeta(a.storage, { ...a.meta, ask: 'unreadable' });
+    await a.restart();
+    expect(a.data).toEqual(planA());
+    expect(a.meta.ask).toBeNull();
+  });
+});
+
+describe('S1: a plan synced by another account is never moved without asking', () => {
+  async function switched(remoteForB: AppData | null) {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    await a.engine.start(); // account USER syncs planA from this browser
+    a.engine.stop();
+    if (remoteForB) server.put('user-2', remoteForB);
+    const states: EngineState[] = [];
+    const b = new SyncEngine({
+      remote: supabaseRemote(server.client('user-2'), 'user-2'), userId: 'user-2', storage: a.storage,
+      getData: () => a.data, applyRemote: (next) => { a.data = next; }, parse: parseAppData, schemaVersion: SCHEMA_VERSION,
+      isOnline: () => true, now: () => `now-${++clock}`, onState: (state) => states.push(state),
+    });
+    await b.start();
+    return { server, a, b };
+  }
+
+  it('account with no synced copy: asks, uploads nothing, and leaves the other account\'s bookkeeping alone', async () => {
+    const { server, a, b } = await switched(null);
+    expect(b.getState().phase).toBe('conflict');
+    expect(b.getState().conflict).toMatchObject({ reason: 'other-account', device: { counts: { goals: 1 } }, synced: null });
+    expect(server.rows.has('user-2')).toBe(false);
+    expect(a.data).toEqual(planA());
+    expect(a.meta.userId).toBe(USER); // "keep this device local and sign out" needs nothing undone
+    await b.sync();
+    expect(server.rows.has('user-2')).toBe(false);
+  });
+
+  it('"Upload it to this account" uploads; nothing needed backing up', async () => {
+    const { server, a, b } = await switched(null);
+    expect(await b.resolveConflict('device')).toBe(true);
+    expect(parseAppData(server.rows.get('user-2')?.data)).toEqual({ ok: true, data: planA() });
+    expect(a.meta.userId).toBe('user-2');
+    expect(b.getState().phase).toBe('idle');
+    expect(a.backups).toEqual([]);
+  });
+
+  it('"Start from this account\'s synced copy" with none: the device starts empty and the plan is backed up', async () => {
+    const { server, a, b } = await switched(null);
+    expect(await b.resolveConflict('synced')).toBe(true);
+    expect(a.data).toEqual(emptyData());
+    expect(a.backups).toHaveLength(1);
+    expect(a.backup).toMatchObject({ source: 'device', reason: 'account', data: planA() });
+    expect(server.rows.has('user-2')).toBe(false);
+    expect(parseAppData(server.rows.get(USER)?.data)).toEqual({ ok: true, data: planA() });
+  });
+
+  it('account with its own synced copy: asks; each choice backs up the other side', async () => {
+    const one = await switched(planB());
+    expect(one.b.getState().conflict).toMatchObject({ reason: 'other-account', synced: { counts: { goals: 1, races: 1 } } });
+    expect(await one.b.resolveConflict('synced')).toBe(true);
+    expect(one.a.data).toEqual(planB());
+    expect(one.a.backup).toMatchObject({ source: 'device', reason: 'account', data: planA() });
+    expect(parseAppData(one.server.rows.get(USER)?.data)).toEqual({ ok: true, data: planA() });
+
+    const two = await switched(planB());
+    expect(await two.b.resolveConflict('device')).toBe(true);
+    expect(parseAppData(two.server.rows.get('user-2')?.data)).toEqual({ ok: true, data: planA() });
+    expect(two.a.backup).toMatchObject({ source: 'synced', reason: 'account', data: planB() });
+  });
+
+  it('signing back in as the first account afterwards asks again rather than mixing the two', async () => {
+    const { server, a, b } = await switched(planB());
+    await b.resolveConflict('synced');
+    b.stop();
+    await a.restart(); // USER signs in again; the device now holds user-2's plan
+    expect(a.state.conflict?.reason).toBe('other-account');
+    expect(parseAppData(server.rows.get(USER)?.data)).toEqual({ ok: true, data: planA() });
+    expect(a.data).toEqual(planB());
+  });
+
+  it('is not asked when both accounts hold the very same plan, or when the device is empty', async () => {
+    const same = await switched(planA());
+    expect(same.b.getState().phase).toBe('idle');
+    const server = new FakeServer();
+    const a = device(server, planA());
+    await a.engine.start();
+    a.engine.stop();
+    a.data = emptyData();
+    server.put('user-2', planB());
+    const b = new SyncEngine({
+      remote: supabaseRemote(server.client('user-2'), 'user-2'), userId: 'user-2', storage: a.storage,
+      getData: () => a.data, applyRemote: (next) => { a.data = next; }, parse: parseAppData, schemaVersion: SCHEMA_VERSION,
+      isOnline: () => true, now: () => 'now', onState: () => undefined,
+    });
+    await b.start();
+    expect(a.data).toEqual(planB());
+  });
+});
+
+describe('S2: a missing updated_at trigger is noticed', () => {
+  it('an upload whose timestamp did not move is an error, never "Synced"', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    await a.engine.start();
+    server.trigger = false;
+    a.edit(withGoal(a.data, 'g2'));
+    const from = a.states.length;
+    await afterDebounce();
+    expect(a.state).toMatchObject({ phase: 'error', problem: 'other', pending: true });
+    expect(a.state.message).toMatch(/not recording when the synced copy changes/);
+    expect(a.meta.dirty).toBe(true);
+    expect(a.data.goals.map((g) => g.id)).toEqual(['a', 'g2']);
+    expect(a.states.slice(from).some((st) => st.phase === 'idle')).toBe(false);
+  });
+
+  it('a second device in that situation is not told it is synced either', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    const b = device(server);
+    await a.engine.start();
+    await b.engine.start();
+    server.trigger = false;
+    a.edit(withGoal(a.data, 'from-a'));
+    await afterDebounce();
+    b.edit(withGoal(b.data, 'from-b'));
+    await afterDebounce();
+    expect(a.state.phase).toBe('error');
+    expect(b.state.phase).toBe('error');
+  });
+});
+
+describe('a lost reply is recognised as this device\'s own upload', () => {
+  it('lost reply, then another edit: no conflict against itself', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    await a.engine.start();
+    server.loseNextResponse = true;
+    a.edit(withGoal(a.data, 'two'));
+    await afterDebounce();
+    expect(a.state.phase).toBe('offline');
+    a.edit(withGoal(a.data, 'three'));
+    await afterDebounce();
+    expect(a.state).toMatchObject({ phase: 'idle', conflict: null });
+    const stored = parseAppData(server.rows.get(USER)?.data);
+    expect(stored.ok && stored.data.goals.map((g) => g.id)).toEqual(['a', 'two', 'three']);
+    expect(a.backups).toEqual([]);
+  });
+
+  it('lost reply to the very first upload, then another edit', async () => {
+    const server = new FakeServer();
+    server.loseNextResponse = true;
+    const a = device(server, planA());
+    await a.engine.start();
+    expect(a.state.phase).toBe('offline');
+    a.edit(withGoal(a.data, 'two'));
+    await afterDebounce();
+    expect(a.state).toMatchObject({ phase: 'idle', conflict: null });
+    const stored = parseAppData(server.rows.get(USER)?.data);
+    expect(stored.ok && stored.data.goals.map((g) => g.id)).toEqual(['a', 'two']);
+  });
+
+  it('but a real change from another device after the lost reply is still a conflict', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    await a.engine.start();
+    server.loseNextResponse = true;
+    a.edit(withGoal(a.data, 'two'));
+    await afterDebounce();
+    server.put(USER, planB());
+    a.edit(withGoal(a.data, 'three'));
+    await afterDebounce();
+    expect(a.state.phase).toBe('conflict');
+    expect(a.data.goals.map((g) => g.id)).toEqual(['a', 'two', 'three']);
+  });
+});
+
+describe('an automatic pull is only recorded once the app has really replaced the plan', () => {
+  it('records the sync when the app confirms', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    await a.engine.start();
+    a.pendingApply = true;
+    const stamp = server.put(USER, planB());
+    await a.engine.sync();
+    expect(a.requested).toHaveLength(1);
+    expect(a.requested[0]?.expected).toBe(a.data); // the exact plan the decision was based on
+    expect(a.meta.lastSyncedRemoteUpdatedAt).not.toBe(stamp);
+    expect(a.state.phase).toBe('syncing');
+    a.data = a.requested[0]?.next ?? a.data;
+    expect(a.engine.confirmApplied(fingerprint(a.data))).toBe(true);
+    expect(a.meta).toMatchObject({ lastSyncedRemoteUpdatedAt: stamp, dirty: false });
+    expect(a.state.phase).toBe('idle');
+  });
+
+  it('an action that landed first wins: the pull is not recorded, the edit is not lost, and the next sync asks', async () => {
+    const server = new FakeServer();
+    const a = device(server, planA());
+    await a.engine.start();
+    a.pendingApply = true;
+    const stamp = server.put(USER, planB());
+    await a.engine.sync();
+    // The store refused the replacement because the user's action changed the plan first.
+    a.edit(withGoal(planA(), 'typed-at-that-instant'));
+    expect(a.engine.confirmApplied(fingerprint(planB()))).toBe(false);
+    await afterDebounce();
+    expect(a.data.goals.map((g) => g.id)).toEqual(['a', 'typed-at-that-instant']);
+    expect(a.state.phase).toBe('conflict');
+    expect(a.state.conflict?.reason).toBe('both-changed');
+    expect(server.rows.get(USER)?.updated_at).toBe(stamp);
+    expect(parseAppData(server.rows.get(USER)?.data)).toEqual({ ok: true, data: planB() });
   });
 });

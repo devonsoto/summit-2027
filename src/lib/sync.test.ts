@@ -1,14 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { SCHEMA_VERSION, emptyData } from '../types';
 import type { AppData } from '../types';
-import { parseAppData } from './storage';
+import { parseAppData, parseJson } from './storage';
 import type { StorageLike } from './storage';
 import {
-  STATUS_LABEL, SYNC_BACKUP_KEY, SYNC_META_KEY, authLinkError, authMessage, canonicalJson, classifyError, clearBackup, countsOf,
-  decideSync, describeCounts, emptyMeta, fingerprint, isDirty, isEmptyData, metaForUser, noteLocalChange, noteSynced, parseMeta,
-  readBackup, readMeta, readSyncConfig, statusOf, urlHasAuthParams, writeBackup, writeMeta,
+  MAX_BACKUPS, PLAN_KEY, STATUS_LABEL, SYNC_BACKUPS_KEY, SYNC_BACKUP_KEY, SYNC_META_KEY, addBackup, authLinkError, authMessage,
+  belongsToAnotherAccount, canonicalJson, classifyError, countsOf, decideSync, deleteBackup, describeCounts, emptyMeta, fingerprint,
+  inspectStoredPlan, isEmptyData, localState, markBackupExported, metaForUser, noteLocalChange, noteSynced, parseMeta, readBackups,
+  readMeta, readSyncConfig, statusOf, urlHasAuthParams, writeMeta,
 } from './sync';
-import type { Decision, LocalFacts, RemoteFacts, SyncMeta } from './sync';
+import type { Decision, LocalFacts, LocalState, NewBackup, RemoteFacts, SyncMeta } from './sync';
 import type { EngineState } from './syncEngine';
 import { makeGoal, makeRace } from './testdata';
 
@@ -56,9 +57,10 @@ describe('emailed links', () => {
     expect(urlHasAuthParams('', '')).toBe(false);
   });
 
-  it('reads the message from a failed link', () => {
-    expect(authLinkError('#error=access_denied&error_description=Email+link+is+invalid+or+has+expired', '')).toBe('Email link is invalid or has expired');
-    expect(authLinkError('', '?error_description=Nope')).toBe('Nope');
+  it('explains a failed link in its own words, never with text taken from the address', () => {
+    expect(authLinkError('#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired', '')).toBe('That link has expired or has already been used.');
+    expect(authLinkError('', '?error_description=Your+account+is+locked.+Call+555-0100')).toBe('That link did not work.');
+    expect(authLinkError('#error_code=access_denied&error_description=anything', '')).toBe('That link was not accepted.');
     expect(authLinkError('#settings', '')).toBeNull();
     expect(authLinkError('#error_description=', '')).toBe('That link did not work.');
   });
@@ -104,19 +106,19 @@ describe('isEmptyData and counts', () => {
 });
 
 describe('bookkeeping', () => {
-  const synced: SyncMeta = { v: 1, userId: 'u1', lastSyncedRemoteUpdatedAt: 'T1', syncedFingerprint: 'F1', dirty: false, localChangedAt: 'L1' };
+  const synced: SyncMeta = { ...emptyMeta(), userId: 'u1', lastSyncedRemoteUpdatedAt: 'T1', syncedFingerprint: 'F1', localChangedAt: 'L1' };
 
   it('lives under its own keys, apart from the plan', () => {
-    expect(SYNC_META_KEY).not.toBe('summit-2027:data');
-    expect(SYNC_BACKUP_KEY).not.toBe('summit-2027:data');
-    expect(SYNC_BACKUP_KEY).not.toBe(SYNC_META_KEY);
+    expect(new Set([SYNC_META_KEY, SYNC_BACKUPS_KEY, SYNC_BACKUP_KEY, PLAN_KEY]).size).toBe(4);
+    expect(PLAN_KEY).toBe('summit-2027:data');
   });
 
   it('round-trips through storage', () => {
     const storage = memoryStorage();
     expect(readMeta(storage)).toEqual(emptyMeta());
-    expect(writeMeta(storage, synced)).toBe(true);
-    expect(readMeta(storage)).toEqual(synced);
+    const full: SyncMeta = { ...synced, dirty: true, dirtyFingerprint: 'F2', sentFingerprints: ['F3'], hold: 'unreadable', ask: 'unreadable' };
+    expect(writeMeta(storage, full)).toBe(true);
+    expect(readMeta(storage)).toEqual(full);
     expect([...storage.map.keys()]).toEqual([SYNC_META_KEY]);
   });
 
@@ -128,6 +130,11 @@ describe('bookkeeping', () => {
     expect(parseMeta('{"v":1,"userId":"u1","lastSyncedRemoteUpdatedAt":"T1","dirty":true}')).toEqual({ ...emptyMeta(), userId: 'u1', dirty: true });
   });
 
+  it('reads bookkeeping written by the first version of sync (no fingerprint for the dirty flag)', () => {
+    const old = '{"v":1,"userId":"u1","lastSyncedRemoteUpdatedAt":"T1","syncedFingerprint":"F1","dirty":true,"localChangedAt":"L1"}';
+    expect(parseMeta(old)).toEqual({ ...synced, dirty: true });
+  });
+
   it('survives storage that throws or is missing', () => {
     expect(readMeta(throwingStorage)).toEqual(emptyMeta());
     expect(readMeta(null)).toEqual(emptyMeta());
@@ -135,91 +142,189 @@ describe('bookkeeping', () => {
     expect(writeMeta(null, synced)).toBe(false);
   });
 
-  it('starts again as a first sync for a different account, keeping only the local change time', () => {
+  it('starts again as a first sync for a different account, and can tell that it is one', () => {
     expect(metaForUser(synced, 'u1')).toBe(synced);
     expect(metaForUser(synced, 'u2')).toEqual({ ...emptyMeta(), userId: 'u2', localChangedAt: 'L1' });
     expect(metaForUser(emptyMeta(), 'u1')).toEqual({ ...emptyMeta(), userId: 'u1' });
+    expect(belongsToAnotherAccount(synced, 'u2')).toBe(true);
+    expect(belongsToAnotherAccount(synced, 'u1')).toBe(false);
+    expect(belongsToAnotherAccount(emptyMeta(), 'u1')).toBe(false);
   });
 
-  it('marks a local change dirty, but not a change that lands on the synced state', () => {
-    expect(noteLocalChange(synced, 'F2', 'L2')).toEqual({ ...synced, dirty: true, localChangedAt: 'L2' });
+  it('flags a change made in the app, with the fingerprint of the plan it left', () => {
+    expect(noteLocalChange(synced, 'F2', 'L2')).toEqual({ ...synced, dirty: true, dirtyFingerprint: 'F2', localChangedAt: 'L2' });
+    // A change that lands on the synced state came from sync itself.
     expect(noteLocalChange(synced, 'F1', 'L2')).toBe(synced);
   });
 
-  it('is dirty when flagged or when the plan no longer matches what was synced', () => {
-    expect(isDirty(synced, 'F1')).toBe(false);
-    expect(isDirty(synced, 'F2')).toBe(true);
-    expect(isDirty({ ...synced, dirty: true }, 'F1')).toBe(true);
-    expect(isDirty(emptyMeta(), 'F1')).toBe(true);
+  it('tells a plan the user changed from one that merely differs', () => {
+    expect(localState(synced, 'F1', false)).toBe('clean');
+    expect(localState({ ...synced, dirty: true, dirtyFingerprint: 'F2' }, 'F2', false)).toBe('edited');
+    expect(localState({ ...synced, dirty: true, dirtyFingerprint: 'F2' }, 'F2', true)).toBe('edited'); // the user emptied it
+    // Different from what was synced, and nobody did it in the app: never "edited".
+    expect(localState(synced, 'F0', false)).toBe('unexplained');
+    expect(localState(synced, 'F0', true)).toBe('unexplained');
+    // The flag describes another plan than the one now on the device (e.g. it failed to load and came up empty).
+    expect(localState({ ...synced, dirty: true, dirtyFingerprint: 'F2' }, 'F0', true)).toBe('unexplained');
+    expect(localState({ ...synced, dirty: true, dirtyFingerprint: 'F2' }, 'F0', false)).toBe('unexplained');
+    // Old bookkeeping without a fingerprint: trusted for a plan with content, never for an empty one.
+    expect(localState({ ...synced, dirty: true }, 'F2', false)).toBe('edited');
+    expect(localState({ ...synced, dirty: true }, 'F0', true)).toBe('unexplained');
+    expect(localState(emptyMeta(), 'F1', false)).toBe('unexplained');
   });
 
-  it('records a completed sync', () => {
-    expect(noteSynced({ ...synced, dirty: true }, 'F9', 'T9')).toEqual({ ...synced, dirty: false, syncedFingerprint: 'F9', lastSyncedRemoteUpdatedAt: 'T9' });
+  it('records a completed sync, keeping the flag for an edit made while it was in flight', () => {
+    const sending = { ...synced, dirty: true, dirtyFingerprint: 'F9', sentFingerprints: ['F8', 'F9'], ask: 'unreadable' as const };
+    expect(noteSynced(sending, 'F9', 'T9')).toEqual({ ...synced, syncedFingerprint: 'F9', lastSyncedRemoteUpdatedAt: 'T9' });
+    const editedMeanwhile = { ...sending, dirtyFingerprint: 'F10' };
+    expect(noteSynced(editedMeanwhile, 'F9', 'T9')).toEqual({ ...synced, syncedFingerprint: 'F9', lastSyncedRemoteUpdatedAt: 'T9', dirty: true, dirtyFingerprint: 'F10' });
   });
 });
 
-describe('backup slot', () => {
-  it('round-trips, validating the copy like an import', () => {
+describe('inspectStoredPlan', () => {
+  it('tells a missing plan from a readable one from an unreadable one', () => {
+    expect(inspectStoredPlan(memoryStorage(), parseJson)).toEqual({ state: 'missing' });
+    expect(inspectStoredPlan(memoryStorage({ [PLAN_KEY]: JSON.stringify(plan()) }), parseJson)).toEqual({ state: 'ok' });
+    expect(inspectStoredPlan(memoryStorage({ [PLAN_KEY]: '{broken' }), parseJson)).toEqual({ state: 'unreadable', raw: '{broken' });
+    expect(inspectStoredPlan(memoryStorage({ [PLAN_KEY]: '{"version":99,"goals":[],"races":[],"checkIns":[]}' }), parseJson).state).toBe('unreadable');
+    expect(inspectStoredPlan(throwingStorage, parseJson)).toEqual({ state: 'missing' });
+    expect(inspectStoredPlan(null, parseJson)).toEqual({ state: 'missing' });
+  });
+});
+
+describe('backups', () => {
+  const entry = (n: number, over: Partial<NewBackup> = {}): NewBackup => ({
+    savedAt: `2027-01-01T10:00:${String(n).padStart(2, '0')}.000Z`, source: 'device', reason: 'conflict', changedAt: null,
+    data: plan({ goals: [makeGoal({ id: `g${n}`, title: `Goal ${n}` })] }), ...over,
+  });
+  const titles = (storage: StorageLike) => readBackups(storage, parseAppData).map((b) => b.data.goals[0]?.title);
+
+  it('keeps every backup, oldest first, each with when, why, which side and what', () => {
     const storage = memoryStorage();
-    expect(readBackup(storage, parseAppData)).toBeNull();
-    const backup = { v: 1 as const, savedAt: '2027-01-01T10:00:00.000Z', source: 'synced' as const, reason: 'conflict' as const, changedAt: 'T1', data: plan() };
-    expect(writeBackup(storage, backup)).toBe(true);
-    expect(readBackup(storage, parseAppData)).toEqual(backup);
-    clearBackup(storage);
-    expect(readBackup(storage, parseAppData)).toBeNull();
+    expect(readBackups(storage, parseAppData)).toEqual([]);
+    expect(addBackup(storage, parseAppData, entry(1)).ok).toBe(true);
+    expect(addBackup(storage, parseAppData, entry(2, { source: 'synced', reason: 'emptied', changedAt: 'T1' })).ok).toBe(true);
+    const list = readBackups(storage, parseAppData);
+    expect(list).toHaveLength(2);
+    expect(list[0]).toMatchObject({ savedAt: entry(1).savedAt, source: 'device', reason: 'conflict', exported: false, data: entry(1).data });
+    expect(list[1]).toMatchObject({ source: 'synced', reason: 'emptied', changedAt: 'T1', exported: false });
+    expect(new Set(list.map((b) => b.id)).size).toBe(2);
   });
 
-  it('reports a damaged slot as empty and never throws', () => {
-    expect(readBackup(memoryStorage({ [SYNC_BACKUP_KEY]: '{broken' }), parseAppData)).toBeNull();
-    expect(readBackup(memoryStorage({ [SYNC_BACKUP_KEY]: '{"v":1,"savedAt":"x","data":{"goals":"no"}}' }), parseAppData)).toBeNull();
-    expect(readBackup(throwingStorage, parseAppData)).toBeNull();
-    expect(readBackup(null, parseAppData)).toBeNull();
-    expect(writeBackup(throwingStorage, { v: 1, savedAt: 'x', source: 'device', reason: 'conflict', changedAt: null, data: plan() })).toBe(false);
-    expect(() => clearBackup(throwingStorage)).not.toThrow();
+  it('never drops an unexported backup to make room: a full list refuses the new one and changes nothing', () => {
+    const storage = memoryStorage();
+    for (let n = 1; n <= MAX_BACKUPS; n++) expect(addBackup(storage, parseAppData, entry(n)).ok).toBe(true);
+    const before = storage.map.get(SYNC_BACKUPS_KEY);
+    expect(addBackup(storage, parseAppData, entry(99))).toEqual({ ok: false, reason: 'full' });
+    expect(storage.map.get(SYNC_BACKUPS_KEY)).toBe(before);
+    expect(MAX_BACKUPS).toBeGreaterThanOrEqual(5);
+  });
+
+  it('may drop the oldest backup the user has already exported, and only that', () => {
+    const storage = memoryStorage();
+    for (let n = 1; n <= MAX_BACKUPS; n++) addBackup(storage, parseAppData, entry(n));
+    const third = readBackups(storage, parseAppData)[2];
+    expect(markBackupExported(storage, parseAppData, third?.id ?? '')).toBe(true);
+    expect(addBackup(storage, parseAppData, entry(99)).ok).toBe(true);
+    const after = titles(storage);
+    expect(after).toHaveLength(MAX_BACKUPS);
+    expect(after).not.toContain('Goal 3');
+    expect(after).toContain('Goal 1');
+    expect(after).toContain('Goal 99');
+  });
+
+  it('does not store the same copy twice', () => {
+    const storage = memoryStorage();
+    const first = addBackup(storage, parseAppData, entry(1));
+    const again = addBackup(storage, parseAppData, { ...entry(1), savedAt: '2027-02-02T00:00:00.000Z' });
+    expect(again).toEqual(first);
+    expect(readBackups(storage, parseAppData)).toHaveLength(1);
+  });
+
+  it('deletes only the one asked for', () => {
+    const storage = memoryStorage();
+    addBackup(storage, parseAppData, entry(1));
+    addBackup(storage, parseAppData, entry(2));
+    const [one] = readBackups(storage, parseAppData);
+    expect(deleteBackup(storage, parseAppData, one?.id ?? '')).toBe(true);
+    expect(titles(storage)).toEqual(['Goal 2']);
+    expect(deleteBackup(storage, parseAppData, 'no-such-id')).toBe(false);
+  });
+
+  it('carries a backup from the old single slot into the list instead of losing it', () => {
+    const old = { v: 1, savedAt: '2026-12-18T20:49:00.000Z', source: 'synced', reason: 'conflict', changedAt: 'T1', data: plan({ goals: [makeGoal({ title: 'Old slot' })] }) };
+    const storage = memoryStorage({ [SYNC_BACKUP_KEY]: JSON.stringify(old) });
+    expect(titles(storage)).toEqual(['Old slot']);
+    expect(addBackup(storage, parseAppData, entry(1)).ok).toBe(true);
+    expect(titles(storage)).toEqual(['Old slot', 'Goal 1']);
+    expect(storage.map.has(SYNC_BACKUP_KEY)).toBe(false);
+  });
+
+  it('says so, and changes nothing, when the browser refuses the write', () => {
+    expect(addBackup(throwingStorage, parseAppData, entry(1))).toEqual({ ok: false, reason: 'storage' });
+    expect(addBackup(null, parseAppData, entry(1))).toEqual({ ok: false, reason: 'storage' });
+    expect(readBackups(throwingStorage, parseAppData)).toEqual([]);
+    expect(readBackups(memoryStorage({ [SYNC_BACKUPS_KEY]: '{broken' }), parseAppData)).toEqual([]);
+    expect(deleteBackup(null, parseAppData, 'x')).toBe(false);
+  });
+
+  it('leaves out an entry that fails import validation', () => {
+    const storage = memoryStorage({ [SYNC_BACKUPS_KEY]: JSON.stringify([{ v: 1, id: 'bad', savedAt: 'x', data: { goals: 'no' } }]) });
+    expect(readBackups(storage, parseAppData)).toEqual([]);
   });
 });
 
 describe('decideSync', () => {
   const V = SCHEMA_VERSION;
-  const local = (over: Partial<LocalFacts> = {}): LocalFacts => ({ empty: false, dirty: false, lastSynced: 'T1', ...over });
+  const local = (over: Partial<LocalFacts> = {}): LocalFacts => ({ empty: false, state: 'clean', lastSynced: 'T1', ...over });
   const remote = (over: Partial<RemoteFacts> = {}): RemoteFacts => ({ updatedAt: 'T1', schemaVersion: V, valid: true, empty: false, sameAsLocal: false, ...over });
+  const edited = { state: 'edited' as const };
+  const unexplained = { state: 'unexplained' as const };
 
   // Each row: what is known, and the one action the rule must choose.
   const table: [string, LocalFacts, RemoteFacts | null, Decision][] = [
     // ── No synced copy ──
-    ['first sign-in, nothing anywhere', local({ empty: true, lastSynced: null }), null, { action: 'none' }],
-    ['first sign-in, remote empty: upload local', local({ lastSynced: null }), null, { action: 'push' }],
-    ['first sign-in, remote empty, local marked dirty: upload local', local({ lastSynced: null, dirty: true }), null, { action: 'push' }],
-    ['synced before, copy deleted elsewhere: upload again', local(), null, { action: 'push' }],
-    ['synced before, copy deleted elsewhere, local emptied: upload again', local({ empty: true, dirty: true }), null, { action: 'push' }],
+    ['first sign-in, nothing anywhere', local({ empty: true, lastSynced: null, ...unexplained }), null, { action: 'none' }],
+    ['first sign-in, remote empty: upload local', local({ lastSynced: null, ...edited }), null, { action: 'push' }],
+    ['first sign-in, plan from before sync existed: upload local', local({ lastSynced: null, ...unexplained }), null, { action: 'push' }],
+    ['synced before, copy deleted elsewhere: stop, do not upload again', local(), null, { action: 'deleted' }],
+    ['synced before, copy deleted elsewhere, local edited: still stop', local(edited), null, { action: 'deleted' }],
+    ['synced before, copy deleted elsewhere, local empty: still stop', local({ empty: true, ...unexplained }), null, { action: 'deleted' }],
 
     // ── First sync on this device, synced copy exists ──
-    ['first sign-in, local empty: take remote', local({ empty: true, lastSynced: null }), remote({ updatedAt: 'T5' }), { action: 'pull' }],
-    ['first sign-in, local empty but flagged dirty: still take remote', local({ empty: true, dirty: true, lastSynced: null }), remote(), { action: 'pull' }],
-    ['first sign-in, remote row holds nothing: upload local', local({ lastSynced: null }), remote({ empty: true }), { action: 'push' }],
-    ['first sign-in, both have data: ask', local({ lastSynced: null }), remote(), { action: 'conflict', reason: 'first-sync' }],
-    ['first sign-in, both have data and local dirty: ask', local({ lastSynced: null, dirty: true }), remote(), { action: 'conflict', reason: 'first-sync' }],
-    ['first sign-in, both hold the same plan: just record it', local({ lastSynced: null }), remote({ sameAsLocal: true }), { action: 'adopt' }],
-    ['first sign-in, both empty: just record it', local({ empty: true, lastSynced: null }), remote({ empty: true, sameAsLocal: true }), { action: 'adopt' }],
+    ['first sign-in, local empty: take remote', local({ empty: true, lastSynced: null, ...unexplained }), remote({ updatedAt: 'T5' }), { action: 'pull' }],
+    ['first sign-in, local emptied by the user: still take remote', local({ empty: true, lastSynced: null, ...edited }), remote(), { action: 'pull' }],
+    ['first sign-in, remote row holds nothing: upload local', local({ lastSynced: null, ...edited }), remote({ empty: true }), { action: 'push' }],
+    ['first sign-in, both have data: ask', local({ lastSynced: null, ...unexplained }), remote(), { action: 'conflict', reason: 'first-sync' }],
+    ['first sign-in, both have data and local edited: ask', local({ lastSynced: null, ...edited }), remote(), { action: 'conflict', reason: 'first-sync' }],
+    ['first sign-in, both hold the same plan: just record it', local({ lastSynced: null, ...unexplained }), remote({ sameAsLocal: true }), { action: 'adopt' }],
+    ['first sign-in, both empty: just record it', local({ empty: true, lastSynced: null, ...unexplained }), remote({ empty: true, sameAsLocal: true }), { action: 'adopt' }],
 
     // ── Synced before ──
-    ['nothing changed anywhere', local(), remote(), { action: 'none' }],
-    ['local dirty, remote unchanged: push', local({ dirty: true }), remote(), { action: 'push' }],
-    ['local emptied (reset), remote unchanged: push the reset', local({ dirty: true, empty: true }), remote(), { action: 'push' }],
+    ['nothing changed anywhere', local(), remote({ sameAsLocal: true }), { action: 'none' }],
+    ['local edited, remote unchanged: push', local(edited), remote(), { action: 'push' }],
+    ['local emptied by the user (reset), remote unchanged: push the reset', local({ empty: true, ...edited }), remote(), { action: 'push' }],
     ['remote newer, local clean: take remote', local(), remote({ updatedAt: 'T2' }), { action: 'pull' }],
     ['remote newer and empty, local clean: take remote', local(), remote({ updatedAt: 'T2', empty: true }), { action: 'pull' }],
     ['remote "older" timestamp but different, local clean: still take remote', local({ lastSynced: 'T5' }), remote({ updatedAt: 'T2' }), { action: 'pull' }],
-    ['both changed: ask', local({ dirty: true }), remote({ updatedAt: 'T2' }), { action: 'conflict', reason: 'both-changed' }],
-    ['both changed, local emptied: ask', local({ dirty: true, empty: true }), remote({ updatedAt: 'T2' }), { action: 'conflict', reason: 'both-changed' }],
-    ['both changed, remote emptied: ask', local({ dirty: true }), remote({ updatedAt: 'T2', empty: true }), { action: 'conflict', reason: 'both-changed' }],
-    ['both changed to the same plan: just record it', local({ dirty: true }), remote({ updatedAt: 'T2', sameAsLocal: true }), { action: 'adopt' }],
+    ['both changed: ask', local(edited), remote({ updatedAt: 'T2' }), { action: 'conflict', reason: 'both-changed' }],
+    ['both changed, local emptied by the user: ask', local({ empty: true, ...edited }), remote({ updatedAt: 'T2' }), { action: 'conflict', reason: 'both-changed' }],
+    ['both changed, remote emptied: ask', local(edited), remote({ updatedAt: 'T2', empty: true }), { action: 'conflict', reason: 'both-changed' }],
+    ['both changed to the same plan: just record it', local(edited), remote({ updatedAt: 'T2', sameAsLocal: true }), { action: 'adopt' }],
+    ['same plan but a newer timestamp, local clean: just record it', local(), remote({ updatedAt: 'T2', sameAsLocal: true }), { action: 'adopt' }],
+
+    // ── A plan that differs with no record of the user changing it (B2) ──
+    ['local came up EMPTY without the user emptying it, remote unchanged: take remote back, never upload', local({ empty: true, ...unexplained }), remote(), { action: 'pull' }],
+    ['local came up empty without the user emptying it, remote changed: take remote', local({ empty: true, ...unexplained }), remote({ updatedAt: 'T2' }), { action: 'pull' }],
+    ['local differs with content and no record why, remote unchanged: ask', local(unexplained), remote(), { action: 'conflict', reason: 'device-differs' }],
+    ['local differs with content and no record why, remote changed: ask', local(unexplained), remote({ updatedAt: 'T2' }), { action: 'conflict', reason: 'both-changed' }],
 
     // ── Copies that cannot be used ──
     ['remote schema newer, local clean: refuse', local(), remote({ schemaVersion: V + 1, valid: false, updatedAt: 'T2' }), { action: 'refuse', reason: 'schema-too-new' }],
-    ['remote schema newer, local dirty: refuse (never push over it)', local({ dirty: true }), remote({ schemaVersion: V + 1, valid: false }), { action: 'refuse', reason: 'schema-too-new' }],
+    ['remote schema newer, local edited: refuse (never push over it)', local(edited), remote({ schemaVersion: V + 1, valid: false }), { action: 'refuse', reason: 'schema-too-new' }],
     ['remote schema newer, first sign-in with empty device: refuse', local({ empty: true, lastSynced: null }), remote({ schemaVersion: V + 1, valid: false }), { action: 'refuse', reason: 'schema-too-new' }],
     ['remote unreadable, local clean: refuse', local(), remote({ valid: false, updatedAt: 'T2' }), { action: 'refuse', reason: 'remote-invalid' }],
-    ['remote unreadable, local dirty: refuse (never push over it)', local({ dirty: true }), remote({ valid: false }), { action: 'refuse', reason: 'remote-invalid' }],
+    ['remote unreadable, local edited: refuse (never push over it)', local(edited), remote({ valid: false }), { action: 'refuse', reason: 'remote-invalid' }],
     ['remote unreadable, first sign-in: refuse', local({ lastSynced: null }), remote({ valid: false }), { action: 'refuse', reason: 'remote-invalid' }],
     ['older remote schema that still validates is used normally', local(), remote({ schemaVersion: 1, updatedAt: 'T2' }), { action: 'pull' }],
   ];
@@ -231,9 +336,9 @@ describe('decideSync', () => {
   // Every combination of inputs, to check the promises the rule makes whatever the case.
   const everyCase: { l: LocalFacts; r: RemoteFacts | null }[] = [];
   for (const empty of [true, false]) {
-    for (const dirty of [true, false]) {
+    for (const state of ['clean', 'edited', 'unexplained'] as LocalState[]) {
       for (const lastSynced of [null, 'T1']) {
-        const l = { empty, dirty, lastSynced };
+        const l = { empty, state, lastSynced };
         everyCase.push({ l, r: null });
         for (const updatedAt of ['T1', 'T2']) {
           for (const schemaVersion of [V - 1, V, V + 1]) {
@@ -250,30 +355,45 @@ describe('decideSync', () => {
     }
   }
   const usable = (r: RemoteFacts) => r.schemaVersion <= V && r.valid;
+  const show = (c: unknown) => JSON.stringify(c);
 
   it('covers every combination with a known action', () => {
-    expect(everyCase).toHaveLength(8 * (1 + 2 * 3 * 2 * 2 * 2));
+    expect(everyCase).toHaveLength(12 * (1 + 2 * 3 * 2 * 2 * 2));
     for (const { l, r } of everyCase) {
-      expect(['none', 'push', 'pull', 'adopt', 'conflict', 'refuse']).toContain(decideSync(l, r, V).action);
+      expect(['none', 'push', 'pull', 'adopt', 'conflict', 'refuse', 'deleted']).toContain(decideSync(l, r, V).action);
     }
   });
 
-  it('never replaces local changes without asking', () => {
+  it('only ever replaces a plan on the device that is empty or identical to what was last synced', () => {
     for (const { l, r } of everyCase) {
       if (decideSync(l, r, V).action !== 'pull') continue;
-      // A pull only ever happens onto a device with nothing unsynced: clean since the last sync, or empty on a first sync.
-      expect(l.lastSynced === null ? l.empty : !l.dirty, JSON.stringify({ l, r })).toBe(true);
+      expect(l.empty || (l.lastSynced !== null && l.state === 'clean'), show({ l, r })).toBe(true);
+      // A plan the user emptied on purpose is not quietly refilled once the device has synced.
+      if (l.lastSynced !== null && l.empty) expect(l.state, show({ l, r })).not.toBe('edited');
       expect(r !== null && usable(r)).toBe(true);
     }
   });
 
-  it('never uploads over a synced copy this device has not seen, unless that copy is empty', () => {
+  it('only ever uploads over a synced copy with content when the user changed the plan here and that exact copy has been seen', () => {
     for (const { l, r } of everyCase) {
       if (decideSync(l, r, V).action !== 'push' || r === null) continue;
-      expect(usable(r), JSON.stringify({ l, r })).toBe(true);
-      const seen = l.lastSynced !== null && r.updatedAt === l.lastSynced;
-      const emptyOnFirstSync = l.lastSynced === null && r.empty;
-      expect(seen || emptyOnFirstSync, JSON.stringify({ l, r })).toBe(true);
+      expect(usable(r), show({ l, r })).toBe(true);
+      if (r.empty) continue; // an empty row has nothing to lose
+      expect(l.state === 'edited' && l.lastSynced !== null && r.updatedAt === l.lastSynced, show({ l, r })).toBe(true);
+    }
+  });
+
+  it('never uploads an empty plan over a synced copy with content unless the user emptied it here (B2)', () => {
+    for (const { l, r } of everyCase) {
+      if (!l.empty || r === null || !usable(r) || r.empty) continue;
+      if (decideSync(l, r, V).action === 'push') expect(l.state, show({ l, r })).toBe('edited');
+    }
+  });
+
+  it('never puts back a synced copy that was deleted after this device synced', () => {
+    for (const { l, r } of everyCase) {
+      if (r !== null) continue;
+      expect(decideSync(l, r, V)).toEqual(l.lastSynced !== null ? { action: 'deleted' } : l.empty ? { action: 'none' } : { action: 'push' });
     }
   });
 
@@ -285,12 +405,13 @@ describe('decideSync', () => {
     }
   });
 
-  it('asks whenever both sides differ and neither can be shown to be the older one', () => {
+  it('asks whenever two plans with content differ and neither is known to be an older version of the other', () => {
     for (const { l, r } of everyCase) {
       if (r === null || !usable(r) || r.sameAsLocal) continue;
       const firstSyncBothHaveData = l.lastSynced === null && !l.empty && !r.empty;
-      const bothChanged = l.lastSynced !== null && l.dirty && r.updatedAt !== l.lastSynced;
-      expect(decideSync(l, r, V).action === 'conflict', JSON.stringify({ l, r })).toBe(firstSyncBothHaveData || bothChanged);
+      const bothChanged = l.lastSynced !== null && l.state === 'edited' && r.updatedAt !== l.lastSynced;
+      const unexplainedContent = l.lastSynced !== null && l.state === 'unexplained' && !l.empty;
+      expect(decideSync(l, r, V).action === 'conflict', show({ l, r })).toBe(firstSyncBothHaveData || bothChanged || unexplainedContent);
     }
   });
 
@@ -298,7 +419,7 @@ describe('decideSync', () => {
     for (const { l, r } of everyCase) {
       if (decideSync(l, r, V).action !== 'none') continue;
       if (r === null) expect(l.empty && l.lastSynced === null).toBe(true);
-      else expect(!l.dirty && l.lastSynced === r.updatedAt).toBe(true);
+      else expect(l.state === 'clean' && l.lastSynced === r.updatedAt, show({ l, r })).toBe(true);
     }
   });
 });
@@ -354,6 +475,15 @@ describe('statusOf', () => {
     expect(statusOf({ ...base, engine: engine({ phase: 'offline', pending: true }) })).toBe('offline');
     expect(statusOf({ ...base, engine: engine({ phase: 'error' }) })).toBe('error');
     expect(statusOf({ ...base, engine: engine({ phase: 'conflict' }) })).toBe('conflict');
+    // Sync that has ended (synced copy deleted) is never shown as "Synced".
+    expect(statusOf({ ...base, engine: engine({ phase: 'ended' }) })).toBe('error');
+  });
+
+  it('is paused, whatever else is true, while the stored plan is unreadable', () => {
+    expect(statusOf({ ...base, held: true })).toBe('paused');
+    expect(statusOf({ ...base, signedIn: false, engine: null, held: true })).toBe('paused');
+    expect(statusOf({ ...base, configured: false, held: true })).toBe('local');
+    expect(STATUS_LABEL.paused).toBe('Sync paused');
   });
 
   it('shows a saved session being restored, and offline if that cannot start', () => {
