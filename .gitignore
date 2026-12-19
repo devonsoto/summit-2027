@@ -1,0 +1,9 @@
+node_modules
+dist
+*.local
+.vercel
+.DS_Store
+*.tsbuildinfo
+
+# internal build notes
+TEAM_LOG.md
