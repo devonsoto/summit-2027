@@ -19,9 +19,11 @@ export function RacesView() {
           <h2 id="races-h">Races</h2>
           <p className="muted">Your 2027 start lines. Rank each one A, B or C so the year has a shape.</p>
         </div>
-        <button type="button" className="button button-primary" onClick={() => open({ kind: 'race-form' })}>
-          <IconPlus /> Add race
-        </button>
+        {races.length > 0 && (
+          <button type="button" className="button button-primary" onClick={() => open({ kind: 'race-form' })}>
+            <IconPlus /> Add race
+          </button>
+        )}
       </div>
 
       {next && daysToNext !== null && (
@@ -85,9 +87,10 @@ export function RacesView() {
                   {race.notes && <p className="small muted notes">{race.notes}</p>}
                 </div>
                 <div className="race-actions">
-                  {race.status === 'planned' && (
-                    <button type="button" className="button button-primary" onClick={() => dispatch({ type: 'race/update', id: race.id, patch: { status: 'finished' }, today })}>
-                      <IconCheck /> Finished<span className="visually-hidden"> {race.name}</span>
+                  {/* Offered from race day on; finishing early stays possible from the edit form. */}
+                  {race.status === 'planned' && race.date <= today && (
+                    <button type="button" className="button" onClick={() => dispatch({ type: 'race/update', id: race.id, patch: { status: 'finished' }, today })}>
+                      <IconCheck /> Mark finished<span className="visually-hidden">: {race.name}</span>
                     </button>
                   )}
                   {race.status !== 'planned' && (

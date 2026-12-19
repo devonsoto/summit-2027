@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { formatShort, relativeDays } from '../lib/dates';
+import { diffDays, formatShort, relativeDays } from '../lib/dates';
 import { PLAN_STEP_COUNT, isOwned, planGaps, planStepsComplete } from '../lib/goals';
 import { useStore } from '../state/store';
 import { useUi } from '../state/ui';
@@ -13,6 +13,11 @@ function matches(goal: Goal, filter: Filter): boolean {
   if (filter === 'archived') return goal.archived;
   if (goal.archived) return false;
   return filter === 'achieved' ? goal.achieved : !goal.achieved;
+}
+
+function daysLate(date: string, today: string): string {
+  const days = diffDays(date, today);
+  return days === 1 ? '1 day late' : `${days} days late`;
 }
 
 export function GoalsView() {
@@ -33,9 +38,11 @@ export function GoalsView() {
           <h2 id="goals-h">Goals</h2>
           <p className="muted">Each goal is set through seven short steps, so it is specific, yours, and planned for the hard days.</p>
         </div>
-        <button type="button" className="button button-primary" onClick={() => open({ kind: 'goal-wizard' })}>
-          <IconPlus /> New goal
-        </button>
+        {data.goals.length > 0 && (
+          <button type="button" className="button button-primary" onClick={() => open({ kind: 'goal-wizard' })}>
+            <IconPlus /> New goal
+          </button>
+        )}
       </div>
 
       {data.goals.length > 0 && (
@@ -87,7 +94,14 @@ export function GoalsView() {
                     <ProgressRing done={done} total={total} label={total > 0 ? `${done} of ${total} milestones done for ${goal.title}` : `No milestones yet for ${goal.title}`} />
                     <span>{total > 0 ? `${done} of ${total} milestones` : 'No milestones yet'}</span>
                   </div>
-                  {next && <p className="small">Next: {next.title} <span className="muted">· {formatShort(next.date)}</span></p>}
+                  {next && (
+                    <p className="small">
+                      Next: {next.title} <span className="muted">· {formatShort(next.date)}</span>
+                      {!goal.achieved && !goal.archived && next.date < today && (
+                        <span className="is-overdue"> · {daysLate(next.date, today)}</span>
+                      )}
+                    </p>
+                  )}
                   {!goal.achieved && planStepsComplete(goal) < PLAN_STEP_COUNT && (
                     <p className="small plan-note">
                       Plan {planStepsComplete(goal)} of {PLAN_STEP_COUNT} steps
