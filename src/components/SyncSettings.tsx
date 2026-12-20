@@ -174,8 +174,8 @@ function Backups() {
       <p>
         <strong>{total === 1 ? 'A backup is being kept.' : `${total} backups are being kept.`}</strong>{' '}
         Whenever sync replaces a plan with a different one, the plan it replaced is kept here on this device.
-        Up to {MAX_BACKUPS} are kept. A backup you have not exported is never removed unless you delete it; when the list is full,
-        the oldest one you have already exported makes room for a new one.
+        Up to {MAX_BACKUPS} are kept. A backup you have not downloaded is never removed unless you delete it; when the list is full,
+        the oldest one you have already downloaded makes room for a new one.
       </p>
       <ul className="sync-backups">
         {[...backups].reverse().map((backup) => (
@@ -183,12 +183,12 @@ function Backups() {
             <p>
               <strong>{formatWhen(backup.savedAt)}</strong> · {describeCounts(countsOf(backup.data))}
               <span className="small muted">
-                {SOURCE_WORDS[backup.source]}, {REASON_WORDS[backup.reason]}.{backup.exported ? ' Exported.' : ' Not exported yet.'}
+                {SOURCE_WORDS[backup.source]}, {REASON_WORDS[backup.reason]}.{backup.exported ? ' Downloaded.' : ' Not downloaded yet.'}
               </span>
             </p>
             <div className="button-row">
-              <button type="button" className="button" onClick={() => exportBackup(backup.id)} aria-label={`Export the backup from ${formatWhen(backup.savedAt)}`}>
-                <IconDownload /> Export
+              <button type="button" className="button" onClick={() => exportBackup(backup.id)} aria-label={`Download the backup from ${formatWhen(backup.savedAt)}`}>
+                <IconDownload /> Download
               </button>
               <button type="button" className="button button-danger-quiet" onClick={() => setConfirmId(backup.id)} aria-label={`Delete the backup from ${formatWhen(backup.savedAt)}`}>
                 <IconTrash /> Delete
@@ -200,11 +200,11 @@ function Backups() {
           <li key={entry.id}>
             <p>
               <strong>{entry.savedAt ? formatWhen(entry.savedAt) : 'Date not readable'}</strong> · saved by a newer version of the app
-              <span className="small muted">This version cannot read it, so it is kept exactly as it is. Update the app to use it, or export it as stored.</span>
+              <span className="small muted">This version cannot read it, so it is kept exactly as it is. Update the app to use it, or download it as stored.</span>
             </p>
             <div className="button-row">
-              <button type="button" className="button" onClick={() => exportRaw(entry.id)} aria-label={`Export the unreadable backup from ${entry.savedAt ? formatWhen(entry.savedAt) : 'an unknown date'} as stored`}>
-                <IconDownload /> Export raw
+              <button type="button" className="button" onClick={() => exportRaw(entry.id)} aria-label={`Download the unreadable backup from ${entry.savedAt ? formatWhen(entry.savedAt) : 'an unknown date'} as stored`}>
+                <IconDownload /> Download as stored
               </button>
               <button type="button" className="button button-danger-quiet" onClick={() => setConfirmId(entry.id)} aria-label={`Delete the unreadable backup from ${entry.savedAt ? formatWhen(entry.savedAt) : 'an unknown date'}`}>
                 <IconTrash /> Delete
@@ -228,7 +228,7 @@ function Backups() {
         >
           <p>
             This removes a backup that was saved by a newer version of the app. This version cannot show what is in it.
-            Export it first if you might want it. Your current plan is not affected. This cannot be undone.
+            Download it first if you might want it. Your current plan is not affected. This cannot be undone.
           </p>
         </ConfirmDialog>
       )}
@@ -246,7 +246,7 @@ function Backups() {
         >
           <p>
             This removes the copy set aside on {formatWhen(pending.savedAt)} ({describeCounts(countsOf(pending.data))}) from this device.
-            {pending.exported ? ' You have exported it.' : ' It has not been exported.'} Your current plan is not affected. This cannot be undone.
+            {pending.exported ? ' You have downloaded it.' : ' It has not been downloaded.'} Your current plan is not affected. This cannot be undone.
           </p>
         </ConfirmDialog>
       )}

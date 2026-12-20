@@ -257,6 +257,23 @@ export function parseAppData(input: unknown): ParseResult {
   return { ok: true, data };
 }
 
+/**
+ * True when stored plan text carries an older schema number than this build's.
+ * Only an older build of the app (for example one still open in another tab
+ * while a new version is deployed) writes that, and it would have dropped any
+ * field it does not know, so another tab must not adopt it.
+ */
+export function writtenByOlderBuild(text: string): boolean {
+  try {
+    const value: unknown = JSON.parse(text);
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+    const version = (value as { version?: unknown }).version;
+    return typeof version === 'number' && Number.isInteger(version) && version < SCHEMA_VERSION;
+  } catch {
+    return false;
+  }
+}
+
 export function parseJson(text: string): ParseResult {
   let raw: unknown;
   try {

@@ -7,7 +7,7 @@ import { computeElevation, validCheckInWeeks } from '../lib/points';
 import type { Elevation } from '../lib/points';
 import { initialState, reducer } from '../lib/reducer';
 import type { Action, Celebration } from '../lib/reducer';
-import { STORAGE_KEY, loadData, parseJson, saveData } from '../lib/storage';
+import { STORAGE_KEY, loadData, parseJson, saveData, writtenByOlderBuild } from '../lib/storage';
 
 interface Store {
   data: AppData;
@@ -22,6 +22,8 @@ interface Store {
   loadWarning: string | null;
   /** True when the last attempt to write to localStorage failed. */
   saveFailed: boolean;
+  /** True once another tab running an older build of the app has written the plan. */
+  olderTabSeen: boolean;
 }
 
 const StoreContext = createContext<Store | null>(null);
@@ -46,6 +48,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [loaded] = useState(() => loadData());
   const [state, dispatch] = useReducer(reducer, loaded.data, initialState);
   const [saveFailed, setSaveFailed] = useState(false);
+  const [olderTabSeen, setOlderTabSeen] = useState(false);
   const today = useToday();
 
   // Persist every change (but not the untouched data we just loaded).
@@ -64,6 +67,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.key !== STORAGE_KEY || event.newValue === null) return;
+      // An older build in another tab drops fields it does not know: keep this
+      // tab's plan, put it back in storage, and say so, instead of adopting it.
+      if (writtenByOlderBuild(event.newValue)) {
+        setOlderTabSeen(true);
+        setSaveFailed(!saveData(latest.current));
+        return;
+      }
       const parsed = parseJson(event.newValue);
       if (!parsed.ok) return;
       if (JSON.stringify(parsed.data) === JSON.stringify(latest.current)) return;
@@ -84,8 +94,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       streak: currentStreak(validCheckInWeeks(state.data), today),
       loadWarning: loaded.warning,
       saveFailed,
+      olderTabSeen,
     };
-  }, [state, today, loaded.warning, saveFailed]);
+  }, [state, today, loaded.warning, saveFailed, olderTabSeen]);
 
   return <StoreContext.Provider value={store}>{children}</StoreContext.Provider>;
 }

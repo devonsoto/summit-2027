@@ -143,9 +143,10 @@ input[type='range'] { width: 100%; accent-color: var(--accent-ink); min-height: 
 .hero-percent strong { font-family: var(--serif); font-size: 1.5em; }
 /* Toasts sit beside the peak on wide screens and below the scene on narrow ones, so they never hide the ride. */
 .hero-toast { position: absolute; left: clamp(1rem, 4vw, 3rem); top: clamp(4.6rem, 9vw, 6.2rem); width: min(21rem, 34vw); pointer-events: none; display: grid; gap: 0.5rem; justify-items: start; }
-/* Narrow screens: one compact toast at a time, under the title and inside the scene. */
+/* Narrow screens: one compact toast at a time, just below the scene over the
+   stats strip, so it covers neither the plates (sync chip, next camp) nor the ride. */
 @media (max-width: 900px) {
-  .hero-toast { left: 50%; top: clamp(3.2rem, 11vw, 4.6rem); transform: translateX(-50%); width: min(94vw, 24rem); justify-items: center; }
+  .hero-toast { z-index: 2; left: 50%; top: calc(var(--scene-h) - 0.75rem); transform: translateX(-50%); width: min(94vw, 24rem); justify-items: center; }
   .hero-toast p { padding: 0.5rem 0.85rem; font-size: 0.86rem; line-height: 1.35; }
   .hero-toast strong, .hero-toast .toast-big strong { font-size: 1rem; }
 }
@@ -450,6 +451,11 @@ button.day:hover { background: rgba(20, 32, 58, 0.08); }
 @media (max-width: 640px) {
   .nav ul { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0; padding: 0 0.25rem; overflow: visible; }
   .nav button { flex-direction: column; justify-content: center; gap: 0.2rem; width: 100%; min-height: 3.5rem; padding: 0.4rem 0.05rem; font-size: 0.72rem; letter-spacing: -0.01em; line-height: 1.15; white-space: normal; text-align: center; }
+}
+/* The narrowest phones: seven columns of ~44-51px cannot fit "Calendar" or "Research" at 0.72rem. */
+@media (max-width: 365px) {
+  .nav ul { padding: 0; }
+  .nav button { padding-inline: 0; font-size: 0.64rem; letter-spacing: -0.02em; }
 }
 
 /* ── Progress: elevation profile, camps, rings ───────────── */

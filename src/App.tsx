@@ -33,7 +33,7 @@ function viewFromHash(): View {
 }
 
 function Shell() {
-  const { loadWarning, saveFailed } = useStore();
+  const { loadWarning, saveFailed, olderTabSeen } = useStore();
   const [view, setViewState] = useState<View>(viewFromHash);
   const [overlay, setOverlay] = useState<Overlay | null>(null);
 
@@ -76,6 +76,11 @@ function Shell() {
         {saveFailed && (
           <p className="callout callout-warm" role="alert">
             Your last change could not be saved to this browser’s storage. Download a backup from Settings so nothing is lost.
+          </p>
+        )}
+        {olderTabSeen && (
+          <p className="callout callout-warm" role="alert">
+            Another tab or window is running an older version of Summit, and its last save was ignored so it cannot undo your changes here. Reload or close that tab before editing in it.
           </p>
         )}
         {view === 'goals' && <GoalsView />}

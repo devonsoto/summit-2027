@@ -153,7 +153,7 @@ export function SettingsView() {
 
         <div className="card stack">
           <h3>Start over</h3>
-          <p>Delete every goal, race and check-in from this browser. Export a backup first if you might want them again.</p>
+          <p>Delete every goal, race and check-in from this browser. Download a backup first if you might want them again.</p>
           <div>
             <button type="button" className="button button-danger-quiet" onClick={() => setConfirmReset(true)}>
               <IconTrash /> Reset everything
@@ -169,7 +169,7 @@ export function SettingsView() {
           onCancel={() => setPendingImport(null)}
           onConfirm={() => {
             dispatch({ type: 'data/replace', data: pendingImport });
-            setMessage(`Imported ${summary(pendingImport)}.`);
+            setMessage(`Restored ${summary(pendingImport)}.`);
             setDraftMonth(0);
             setPendingImport(null);
           }}

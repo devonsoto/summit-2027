@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SCHEMA_VERSION, emptyData } from '../types';
 import type { AppData } from '../types';
-import { COMPLETION_WINDOW, STORAGE_KEY, loadData, migrate, parseAppData, parseJson, saveData, serialise } from './storage';
+import { COMPLETION_WINDOW, STORAGE_KEY, loadData, migrate, parseAppData, parseJson, saveData, serialise, writtenByOlderBuild } from './storage';
 import type { StorageLike } from './storage';
 import { makeGoal, makeMilestone, makeRace } from './testdata';
 
@@ -317,5 +317,19 @@ describe('schema 3', () => {
     const v4 = { version: 4, goals: [], races: [], checkIns: [], settings: { birthday: null, campsSeen: 0 } };
     const result = migrate(v4);
     expect(result.ok).toBe(false);
+  });
+});
+
+describe('writtenByOlderBuild', () => {
+  it('flags plan text saved with an older schema number', () => {
+    expect(writtenByOlderBuild(JSON.stringify({ ...emptyData(), version: 2 }))).toBe(true);
+    expect(writtenByOlderBuild(JSON.stringify({ ...emptyData(), version: 1 }))).toBe(true);
+  });
+  it('does not flag this build, newer builds, or text that is not a plan', () => {
+    expect(writtenByOlderBuild(serialise(emptyData()))).toBe(false);
+    expect(writtenByOlderBuild(JSON.stringify({ ...emptyData(), version: SCHEMA_VERSION + 1 }))).toBe(false);
+    for (const text of ['', 'not json', 'null', '[]', '2', '{"version":"2"}', '{"version":2.5}', '{}']) {
+      expect(writtenByOlderBuild(text)).toBe(false);
+    }
   });
 });
