@@ -85,7 +85,7 @@ function ConflictDialog() {
           {otherAccount && conflict.synced === null
             ? 'If you start from this account’s synced copy, this device starts empty and the plan that is here now is kept as a backup. '
             : 'The version you do not choose is kept as a backup on this device. '}
-          Backups are listed in Settings, under “Sync across devices”, where you can export them.
+          Backups are listed in Settings, under “Sync across devices”, where you can download them.
           Until you choose, sync is paused and your plan on this device stays as it is.
         </p>
         {detail && <p role="alert" className="error">{detail}</p>}

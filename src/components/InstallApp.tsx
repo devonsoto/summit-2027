@@ -46,10 +46,10 @@ export function InstallApp() {
       <p className="small muted">
         The installed app keeps its own copy of your plan, separate from the browser tab.{' '}
         {!configured
-          ? 'To bring your plan across, export a backup here and import it there.'
+          ? 'To bring your plan across, download a backup here and restore it there.'
           : user
             ? 'Sign in there with the same account and your plan follows you.'
-            : 'To bring your plan across, sign in to sync on both (see “Sync across devices”), or export a backup here and import it there.'}
+            : 'To bring your plan across, sign in to sync on both (see “Sync across devices”), or download a backup here and restore it there.'}
       </p>
     </div>
   );

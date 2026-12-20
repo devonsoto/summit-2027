@@ -100,7 +100,7 @@ export function SettingsView() {
             <button type="button" className="button" onClick={() => fileInput.current?.click()}>
               <IconUpload /> Restore from backup
             </button>
-            <input ref={fileInput} type="file" accept="application/json,.json" className="visually-hidden" tabIndex={-1} aria-label="Choose a backup file to import" onChange={(e) => void onFile(e)} />
+            <input ref={fileInput} type="file" accept="application/json,.json" className="visually-hidden" tabIndex={-1} aria-label="Choose a backup file to restore" onChange={(e) => void onFile(e)} />
           </div>
           <p role="status" className="small">{message}</p>
           {importError && <p role="alert" className="error">{importError}</p>}
