@@ -20,6 +20,8 @@ export interface AuthSnapshot {
 }
 
 let snapshot: AuthSnapshot = { known: false, user: null, recovery: false };
+/** Set while a "reset password" link's session is being handed to the client (see sync.tsx). */
+let expectingRecovery = false;
 const listeners = new Set<() => void>();
 let loading: Promise<SyncRuntime> | null = null;
 
@@ -38,7 +40,9 @@ export function loadSyncRuntime(config: SyncConfig): Promise<SyncRuntime> {
     .then(({ createRuntime }) =>
       createRuntime(config, (event, session) => {
         const user = session?.user ? { id: session.user.id, email: session.user.email ?? '' } : null;
-        publish({ known: true, user, recovery: (snapshot.recovery && user !== null) || event === 'PASSWORD_RECOVERY' });
+        const fromResetLink = expectingRecovery && user !== null && event === 'SIGNED_IN';
+        if (fromResetLink) expectingRecovery = false;
+        publish({ known: true, user, recovery: (snapshot.recovery && user !== null) || event === 'PASSWORD_RECOVERY' || fromResetLink });
       }),
     )
     .catch((error: unknown) => {
@@ -60,5 +64,9 @@ export const authStore = {
   },
   clearRecovery(): void {
     publish({ ...snapshot, recovery: false });
+  },
+  /** The next sign-in comes from a "reset password" link, so it should open the new-password dialog. */
+  expectRecovery(expect: boolean): void {
+    expectingRecovery = expect;
   },
 };

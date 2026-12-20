@@ -539,6 +539,10 @@ describe('classifyError', () => {
 });
 
 describe('authMessage', () => {
+  it('explains closed sign-ups in plain words', () => {
+    expect(authMessage({ message: 'Signups not allowed for this instance', status: 422, code: 'signup_disabled' })).toBe('New accounts are closed for this app. Sign in with an existing account.');
+    expect(authMessage({ message: 'Signups not allowed for this instance', status: 422 })).toMatch(/New accounts are closed/);
+  });
   it('explains the common sign-in failures', () => {
     expect(authMessage({ message: 'Invalid login credentials', status: 400 })).toMatch(/do not match/);
     expect(authMessage({ message: 'Email not confirmed', code: 'email_not_confirmed', status: 400 })).toMatch(/not been confirmed/);
@@ -586,5 +590,38 @@ describe('statusOf', () => {
 
   it('has the words the header shows', () => {
     expect(STATUS_LABEL).toMatchObject({ synced: 'Synced', syncing: 'Syncing…', offline: 'Offline, saved on this device', error: 'Sync error' });
+  });
+});
+
+describe('emailed links: reading the tokens and cleaning the address', () => {
+  // Imported here so the rest of this file is unchanged.
+  const load = () => import('./sync');
+
+  it('reads the tokens and whether it is a reset link', async () => {
+    const { readAuthLink } = await load();
+    expect(readAuthLink('#access_token=AT&refresh_token=RT&expires_in=3600&token_type=bearer&type=recovery')).toEqual({
+      tokens: { access_token: 'AT', refresh_token: 'RT' }, recovery: true,
+    });
+    expect(readAuthLink('#access_token=AT&refresh_token=RT&type=signup')).toEqual({
+      tokens: { access_token: 'AT', refresh_token: 'RT' }, recovery: false,
+    });
+  });
+
+  it('returns null without both tokens', async () => {
+    const { readAuthLink } = await load();
+    for (const hash of ['', '#', '#settings', '#access_token=AT', '#refresh_token=RT', '#error=access_denied&error_code=otp_expired']) {
+      expect(readAuthLink(hash)).toBeNull();
+    }
+  });
+
+  it('removes every token and error parameter from the address, keeping the rest', async () => {
+    const { addressWithoutAuthParams } = await load();
+    expect(addressWithoutAuthParams('/', '', '#access_token=AT&refresh_token=RT&type=recovery')).toBe('/');
+    expect(addressWithoutAuthParams('/app/', '?keep=1', '#access_token=AT&refresh_token=RT')).toBe('/app/?keep=1');
+    expect(addressWithoutAuthParams('/', '?error=access_denied&error_code=otp_expired&error_description=x&keep=1', '')).toBe('/?keep=1');
+    expect(addressWithoutAuthParams('/', '', '#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid')).toBe('/');
+    expect(addressWithoutAuthParams('/', '', '#settings')).toBe('/#settings');
+    const cleaned = addressWithoutAuthParams('/', '?code=abc', '#access_token=SECRET&refresh_token=SECRET2');
+    expect(cleaned).not.toMatch(/SECRET|code=/);
   });
 });

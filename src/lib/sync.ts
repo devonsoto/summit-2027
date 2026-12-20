@@ -63,6 +63,40 @@ export function urlHasAuthParams(hash: string, search: string): boolean {
   return query.has('code') || query.has('error_description');
 }
 
+/** What an emailed link (confirm sign-up, reset password) carried in the address. */
+export interface AuthLink {
+  /** The session the link signs in with, or null when it carries none (for example an error link). */
+  tokens: { access_token: string; refresh_token: string } | null;
+  /** True for a "reset password" link: the app should ask for a new password once signed in. */
+  recovery: boolean;
+}
+
+/** Reads the tokens of an emailed link from the address fragment; null when there are none. */
+export function readAuthLink(hash: string): AuthLink | null {
+  const fragment = new URLSearchParams(hash.replace(/^#/, ''));
+  const access = fragment.get('access_token');
+  const refresh = fragment.get('refresh_token');
+  if (!access || !refresh) return null;
+  return { tokens: { access_token: access, refresh_token: refresh }, recovery: fragment.get('type') === 'recovery' };
+}
+
+const AUTH_QUERY_KEYS = ['code', 'error', 'error_code', 'error_description'];
+
+/**
+ * The address with an emailed link's result removed, for history.replaceState, so
+ * the tokens in it are not left behind in the tab's history (Back would return to them).
+ * A fragment that holds auth parameters is dropped whole; other fragments and query keys stay.
+ */
+export function addressWithoutAuthParams(pathname: string, search: string, hash: string): string {
+  const query = new URLSearchParams(search);
+  for (const key of AUTH_QUERY_KEYS) query.delete(key);
+  const rest = query.toString();
+  const fragment = new URLSearchParams(hash.replace(/^#/, ''));
+  const authFragment = ['access_token', 'refresh_token', 'error', 'error_code', 'error_description'].some((key) => fragment.has(key));
+  const keptHash = authFragment ? '' : hash;
+  return `${pathname}${rest ? `?${rest}` : ''}${keptHash}`;
+}
+
 /**
  * A sentence for an emailed link that did not work, or null when the address carries no error.
  * The wording is chosen here from the error code; text from the address itself is never shown.
@@ -716,6 +750,7 @@ export function authMessage(error: { message?: unknown; status?: unknown; code?:
   }
   if (code === 'weak_password' || /password should/i.test(message)) return message || 'Choose a stronger password.';
   if (code === 'same_password') return 'The new password must be different from the old one.';
+  if (code === 'signup_disabled' || /signups? not allowed/i.test(message)) return 'New accounts are closed for this app. Sign in with an existing account.';
   return message ? message.slice(0, 300) : 'Something went wrong. Try again.';
 }
 

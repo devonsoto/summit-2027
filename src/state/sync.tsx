@@ -3,11 +3,11 @@ import type { ReactNode } from 'react';
 import { parseAppData, parseJson, saveData } from '../lib/storage';
 import type { StorageLike } from '../lib/storage';
 import {
-  STATUS_LABEL, SYNC_AUTH_KEY, UNREADABLE_PLAN_KEY, authLinkError, authMessage, deleteBackup, fingerprint, inspectStoredPlan,
+  STATUS_LABEL, SYNC_AUTH_KEY, UNREADABLE_PLAN_KEY, addressWithoutAuthParams, authLinkError, authMessage, deleteBackup, fingerprint, inspectStoredPlan,
   markBackupExported, noteLocalChange, readBackups, readMeta, readSyncConfig, readUnreadBackups, startupHold, statusOf,
-  unreadableCopyIsStale, urlHasAuthParams, writeMeta,
+  readAuthLink, unreadableCopyIsStale, urlHasAuthParams, writeMeta,
 } from '../lib/sync';
-import type { SyncBackup, SyncStatus, UnreadBackup } from '../lib/sync';
+import type { AuthLink, SyncBackup, SyncStatus, UnreadBackup } from '../lib/sync';
 import type { ConflictInfo, EngineState, SyncEngine } from '../lib/syncEngine';
 import { authStore, loadSyncRuntime } from '../lib/syncLoader';
 import type { AuthUser } from '../lib/syncLoader';
@@ -76,6 +76,21 @@ export interface Sync {
 const config = readSyncConfig(import.meta.env);
 const openedWithLink = typeof window !== 'undefined' && urlHasAuthParams(window.location.hash, window.location.search);
 const initialLinkError = typeof window !== 'undefined' ? authLinkError(window.location.hash, window.location.search) : null;
+/**
+ * An emailed link's tokens, read once and then removed from the address with
+ * replaceState, so the entry with the tokens in it is replaced in the tab's history
+ * instead of staying one step back. They are handed to the client in SyncProvider.
+ */
+let pendingLink: AuthLink | null = null;
+if (typeof window !== 'undefined' && openedWithLink) {
+  pendingLink = readAuthLink(window.location.hash);
+  try {
+    const { pathname, search, hash } = window.location;
+    window.history.replaceState(window.history.state, '', addressWithoutAuthParams(pathname, search, hash));
+  } catch {
+    // An address that cannot be rewritten still signs in; only the history clean-up is lost.
+  }
+}
 
 const UNREACHABLE = 'The sync service could not be loaded. Check your connection and try again.';
 const NOT_CONFIGURED = 'Sync is not set up for this copy of the app.';
@@ -153,9 +168,25 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     if (!restoring) return;
     let cancelled = false;
     const attempt = () => {
-      ensureRuntime().catch(() => {
-        if (!cancelled) setLoadFailed(true);
-      });
+      ensureRuntime()
+        .then(async (loaded) => {
+          // Hand an emailed link's session to the client once; kept for a retry while offline.
+          const link = pendingLink;
+          if (!link?.tokens) return;
+          authStore.expectRecovery(link.recovery);
+          const { error } = await loaded.client.auth.setSession(link.tokens);
+          if (!error) {
+            pendingLink = null;
+            return;
+          }
+          authStore.expectRecovery(false);
+          if (error.name === 'AuthRetryableFetchError') return;
+          pendingLink = null;
+          if (!cancelled) setLinkError('That link has expired or has already been used.');
+        })
+        .catch(() => {
+          if (!cancelled) setLoadFailed(true);
+        });
     };
     attempt();
     window.addEventListener('online', attempt);

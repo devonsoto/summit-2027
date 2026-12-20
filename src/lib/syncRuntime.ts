@@ -26,7 +26,9 @@ export function createRuntime(config: SyncConfig, onAuth: (event: AuthChangeEven
       autoRefreshToken: true,
       // Emailed links (confirm, reset password) come back to the app with the result in the address.
       // The implicit flow is used so a link works in whichever browser the mail app opens it in.
-      detectSessionInUrl: true,
+      // The app reads that address itself and removes it from the tab's history first (sync.tsx),
+      // because the library's own clean-up leaves the tokens one step back in Back.
+      detectSessionInUrl: false,
       flowType: 'implicit',
     },
   });
